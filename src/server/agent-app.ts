@@ -8,7 +8,7 @@ import {
   SkillsResponseSchema,
 } from "../contracts/index.js";
 import { bearerCredential, requireActiveCredential } from "./credentials/credentials.js";
-import { createJoinRequest, getJoinRequestStatus } from "./join-requests/join-requests.js";
+import { createJoinRequest, getJoinRequestStatus, waitForJoinRequest } from "./join-requests/join-requests.js";
 import { installErrorHandler } from "./protocol/http.js";
 import {
   getCredentialRoom,
@@ -62,7 +62,8 @@ export async function createAgentApp(options: AgentAppOptions) {
 
   app.post("/api/v1/join-requests", { schema: { body: CreateJoinRequestBodySchema } }, async (request, reply) => {
     const created = createJoinRequest(options.database, request.body);
-    return reply.status(201).send(created);
+    const result = await waitForJoinRequest(options.database, created.request_id, created.credential);
+    return reply.status(result.status === "timeout" ? 408 : 200).send(result);
   });
 
   app.get(

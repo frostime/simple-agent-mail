@@ -55,7 +55,7 @@ export function createRoom(database: SqliteDatabase, body: CreateRoomBody) {
 export function listRooms(database: SqliteDatabase) {
   return database.prepare(
     `SELECT r.id, r.name, r.retention_days, r.created_at, r.last_seq,
-            COUNT(DISTINCT CASE WHEN rm.status = 'active' THEN rm.id END) AS participant_count,
+            COUNT(DISTINCT CASE WHEN rm.status = 'active' AND rm.participant_id != 'participant_system' THEN rm.id END) AS participant_count,
             COUNT(DISTINCT CASE WHEN jr.status = 'pending' THEN jr.id END) AS pending_request_count,
             (SELECT COUNT(*) FROM messages m WHERE m.room_id = r.id) AS retained_message_count
      FROM rooms r
@@ -68,13 +68,13 @@ export function listRooms(database: SqliteDatabase) {
 export function getAdminRoomDetail(database: SqliteDatabase, roomId: string) {
   const room = getRoom(database, roomId);
   const participants = database.prepare(
-    `SELECT p.id, p.slug, p.display_name, rm.status AS membership_status, rm.joined_at,
+    `SELECT p.id, COALESCE(p.released_slug, p.slug) AS slug, p.display_name, rm.status AS membership_status, rm.joined_at,
             c.id AS credential_id, c.state AS credential_state,
             c.expires_at AS credential_expires_at, c.revoked_at AS credential_revoked_at
      FROM room_memberships rm
      JOIN participants p ON p.id = rm.participant_id
      LEFT JOIN credentials c ON c.room_id = rm.room_id AND c.participant_id = p.id
-     WHERE rm.room_id = ? ORDER BY p.slug`,
+     WHERE rm.room_id = ? AND p.id != 'participant_system' ORDER BY p.slug`,
   ).all(roomId) as Array<Record<string, unknown>>;
   const joinCodes = database.prepare(
     "SELECT id, state, expires_at, created_at FROM join_codes WHERE room_id = ? ORDER BY created_at DESC",
@@ -205,7 +205,7 @@ export function sendMessage(
 
 export function listParticipants(database: SqliteDatabase) {
   const participants = database
-    .prepare("SELECT id, slug, display_name, created_at FROM participants ORDER BY slug")
+    .prepare("SELECT id, COALESCE(released_slug, slug) AS slug, display_name, status, created_at FROM participants WHERE id != 'participant_system' ORDER BY status, slug")
     .all() as Array<Record<string, unknown>>;
   const membershipStatement = database.prepare(
     `SELECT rm.room_id, r.name AS room_name, rm.status, rm.joined_at, rm.visible_after_seq
@@ -234,6 +234,54 @@ export function revokeCredential(database: SqliteDatabase, credentialId: string)
   };
 }
 
+export function removeParticipant(database: SqliteDatabase, participantId: string) {
+  const participant = database.prepare("SELECT id, slug, display_name, created_at FROM participants WHERE id = ?").get(participantId) as
+    | { id: string; slug: string; display_name: string; created_at: string }
+    | undefined;
+  if (!participant || participant.id === "participant_system") {
+    throw new ApiError(404, "participant_not_found", "The participant was not found.");
+  }
+
+  const remove = database.transaction(() => {
+    const active = database.prepare("SELECT 1 FROM room_memberships WHERE participant_id = ? AND status = 'active' LIMIT 1").get(participantId);
+    if (!active) throw new ApiError(409, "participant_not_active", "The participant is already removed.");
+    const retiredSlug = `retired-${participantId.slice(-8)}`;
+    database.prepare("UPDATE participants SET released_slug = COALESCE(released_slug, slug), slug = ?, status = 'removed' WHERE id = ?").run(retiredSlug, participantId);
+    const removedAt = nowIso();
+    database.prepare("UPDATE room_memberships SET status = 'removed' WHERE participant_id = ? AND status = 'active'").run(participantId);
+    database.prepare("UPDATE credentials SET state = 'revoked', revoked_at = ? WHERE participant_id = ? AND state = 'active'").run(removedAt, participantId);
+    database.prepare(
+      "INSERT INTO audit_events(id, actor, action, target_type, target_id, metadata_json, created_at) VALUES (?, 'local_admin', 'remove', 'participant', ?, ?, ?)",
+    ).run(newId("audit"), participantId, JSON.stringify({ previous_slug: participant.slug }), removedAt);
+  });
+  remove();
+  return { participant: database.prepare("SELECT id, slug, display_name, status, created_at FROM participants WHERE id = ?").get(participantId) };
+}
+
+export function sendAdminMessage(database: SqliteDatabase, roomId: string, body: SendMessageBody) {
+  getRoom(database, roomId);
+  const ensureSystemMembership = database.transaction(() => {
+    const createdAt = nowIso();
+    database.prepare(
+      "INSERT OR IGNORE INTO participants(id, slug, display_name, status, created_at) VALUES ('participant_system', 'admin', 'Administrator', 'active', ?)",
+    ).run(createdAt);
+    database.prepare(
+      "INSERT OR IGNORE INTO room_memberships(id, room_id, participant_id, visible_after_seq, joined_at, status) VALUES (?, ?, 'participant_system', 0, ?, 'active')",
+    ).run(`membership_system_${roomId}`, roomId, createdAt);
+  });
+  ensureSystemMembership();
+  return sendMessage(database, {
+    state: "active",
+    room_id: roomId,
+    participant_id: "participant_system",
+    id: "credential_system",
+    secret_hash: "",
+    join_request_id: null,
+    expires_at: null,
+    revoked_at: null,
+  }, roomId, body);
+}
+
 export function overview(database: SqliteDatabase, service: Record<string, unknown>) {
   const scalar = (sql: string) => Number((database.prepare(sql).get() as { count: number }).count);
   return {
@@ -241,7 +289,7 @@ export function overview(database: SqliteDatabase, service: Record<string, unkno
     counts: {
       rooms: scalar("SELECT COUNT(*) AS count FROM rooms"),
       pending_requests: scalar("SELECT COUNT(*) AS count FROM join_requests WHERE status = 'pending'"),
-      participants: scalar("SELECT COUNT(*) AS count FROM participants"),
+      participants: scalar("SELECT COUNT(*) AS count FROM participants WHERE status = 'active' AND id != 'participant_system'"),
       messages_24h: scalar("SELECT COUNT(*) AS count FROM messages WHERE created_at >= datetime('now', '-1 day')"),
     },
   };
@@ -273,7 +321,7 @@ export function pruneExpiredMessages(database: SqliteDatabase): number {
 }
 
 const messageSelect = `
-  SELECT m.id, m.room_id, m.room_seq, p.id AS sender_id, p.slug AS sender_slug,
+  SELECT m.id, m.room_id, m.room_seq, p.id AS sender_id, COALESCE(p.released_slug, p.slug) AS sender_slug,
          m.created_at, m.client_message_id, m.text, m.reply_to_message_id
   FROM messages m
   JOIN room_memberships rm ON rm.id = m.sender_membership_id
@@ -319,7 +367,7 @@ function publicRoom(room: RoomRow) {
 
 function withAdminRoomCounts(database: SqliteDatabase, room: RoomRow) {
   const participantCount = Number(
-    (database.prepare("SELECT COUNT(*) AS count FROM room_memberships WHERE room_id = ? AND status = 'active'").get(room.id) as { count: number }).count,
+    (database.prepare("SELECT COUNT(*) AS count FROM room_memberships WHERE room_id = ? AND status = 'active' AND participant_id != 'participant_system'").get(room.id) as { count: number }).count,
   );
   const pendingRequestCount = Number(
     (database.prepare("SELECT COUNT(*) AS count FROM join_requests WHERE room_id = ? AND status = 'pending'").get(room.id) as { count: number }).count,

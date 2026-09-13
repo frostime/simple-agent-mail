@@ -34,6 +34,7 @@ export const ParticipantSchema = Type.Object({
   id: Type.String(),
   slug: Type.String(),
   display_name: Type.String(),
+  status: Type.Optional(Type.Union([Type.Literal("active"), Type.Literal("removed")])),
   created_at: Type.String(),
 });
 
@@ -84,8 +85,9 @@ export const CreateJoinRequestBodySchema = Type.Object({
 export const CreateJoinRequestResponseSchema = Type.Object({
   request_id: Type.String(),
   credential: Type.String(),
-  status: Type.Literal("pending"),
+  status: Type.Union([Type.Literal("pending"), Type.Literal("approved"), Type.Literal("rejected"), Type.Literal("timeout")]),
   expires_at: Type.String(),
+  participant: Type.Optional(Type.Union([ParticipantSchema, Type.Null()])),
 });
 
 export const JoinRequestStatusSchema = Type.Intersect([

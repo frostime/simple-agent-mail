@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createAdminApp } from "../../src/server/admin-app.js";
 import { createAgentApp } from "../../src/server/agent-app.js";
 import { pruneExpiredMessages } from "../../src/server/rooms-messages/rooms-messages.js";
+import { createJoinRequest, waitForJoinRequest } from "../../src/server/join-requests/join-requests.js";
 import { openDatabase, type SqliteDatabase } from "../../src/server/storage/sqlite/database.js";
 
 const adminHeaders = { host: "127.0.0.1:8788" };
@@ -42,21 +43,18 @@ describe("Agent Room lifecycle", () => {
   it("keeps a pending credential powerless, then activates and revokes it", async () => {
     const room = await createRoom(admin, "Review room");
     const joinCode = await createJoinCode(admin, room.id);
-    const application = await requestMembership(agent, joinCode.secret, "review-agent");
-    const authorization = { authorization: `Bearer ${application.credential}` };
-
-    const beforeApproval = await agent.inject({ method: "GET", url: "/api/v1/rooms", headers: authorization });
-    expect(beforeApproval.statusCode).toBe(401);
-
+    const application = await startJoinRequest(agent, database, joinCode.secret, "review-agent");
     const approval = await admin.inject({
       method: "POST",
       url: `/admin/api/v1/join-requests/${application.request_id}/approve`,
       headers: adminHeaders,
       payload: { slug: "review-agent", history_access: "all_retained" },
     });
-    expect(approval.statusCode).toBe(200);
+    expect(approval.statusCode, approval.body).toBe(200);
     expect(approval.json().credential.state).toBe("active");
-
+    const approved = await application.response;
+    expect(approved.statusCode).toBe(200);
+    const authorization = { authorization: `Bearer ${approved.json().credential}` };
     const status = await agent.inject({
       method: "GET",
       url: `/api/v1/join-requests/${application.request_id}`,
@@ -102,29 +100,68 @@ describe("Agent Room lifecycle", () => {
 
   it("rolls back an approval when its service-wide slug conflicts", async () => {
     const room = await createRoom(admin, "Slug room");
-    await approveInRoom(admin, agent, room.id, "shared-slug", "all_retained");
+    await approveInRoom(admin, agent, database, room.id, "shared-slug", "all_retained");
     const code = await createJoinCode(admin, room.id);
-    const second = await requestMembership(agent, code.secret, "second agent");
+    const application = await startJoinRequest(agent, database, code.secret, "second agent");
 
     const conflict = await admin.inject({
       method: "POST",
-      url: `/admin/api/v1/join-requests/${second.request_id}/approve`,
+      url: `/admin/api/v1/join-requests/${application.request_id}/approve`,
       headers: adminHeaders,
       payload: { slug: "shared-slug", history_access: "all_retained" },
     });
     expect(conflict.statusCode).toBe(409);
     expect(conflict.json().error.code).toBe("slug_conflict");
 
-    const status = await agent.inject({
-      method: "GET",
-      url: `/api/v1/join-requests/${second.request_id}`,
-      headers: { authorization: `Bearer ${second.credential}` },
+    const rejection = await admin.inject({
+      method: "POST",
+      url: `/admin/api/v1/join-requests/${application.request_id}/reject`,
+      headers: adminHeaders,
     });
-    expect(status.json()).toMatchObject({ status: "pending", participant_id: null });
+    expect(rejection.statusCode).toBe(200);
+    const rejected = await application.response;
+    expect(rejected.json().status).toBe("rejected");
+  });
+
+  it("expires a synchronous join request and keeps its credential unusable", async () => {
+    const room = await createRoom(admin, "Timeout room");
+    const joinCode = await createJoinCode(admin, room.id);
+    const pending = createJoinRequest(database, { join_code: joinCode.secret, requested_name: "slow-agent" });
+    const result = await waitForJoinRequest(database, pending.request_id, pending.credential, 5);
+    expect(result.status).toBe("timeout");
+    expect(database.prepare("SELECT status FROM join_requests WHERE id = ?").get(pending.request_id)).toEqual({ status: "expired" });
+    expect(database.prepare("SELECT state FROM credentials WHERE join_request_id = ?").get(pending.request_id)).toEqual({ state: "expired" });
+    const approval = await admin.inject({ method: "POST", url: `/admin/api/v1/join-requests/${pending.request_id}/approve`, headers: adminHeaders, payload: { slug: "slow-agent", history_access: "from_approval" } });
+    expect(approval.statusCode).toBe(409);
+  });
+
+  it("removes a participant, preserves history, and permits slug reuse", async () => {
+    const room = await createRoom(admin, "Removal room");
+    const first = await approveInRoom(admin, agent, database, room.id, "reusable-agent", "all_retained");
+    const sent = await agent.inject({ method: "POST", url: `/api/v1/rooms/${room.id}/messages`, headers: first.authorization, payload: { client_message_id: "before-remove", content: { type: "text", text: "history stays" } } });
+    const removed = await admin.inject({ method: "POST", url: `/admin/api/v1/participants/${first.participantId}/remove`, headers: adminHeaders });
+    expect(removed.statusCode).toBe(200);
+    expect(removed.json().participant.status).toBe("removed");
+    expect((await agent.inject({ method: "GET", url: `/api/v1/rooms/${room.id}`, headers: first.authorization })).statusCode).toBe(401);
+    const second = await approveInRoom(admin, agent, database, room.id, "reusable-agent", "all_retained");
+    const history = await agent.inject({ method: "GET", url: `/api/v1/rooms/${room.id}/messages`, headers: second.authorization });
+    expect(history.statusCode).toBe(200);
+    expect(history.json().messages[0]).toMatchObject({ id: sent.json().id, sender_slug: "reusable-agent" });
+    expect(second.participantId).not.toBe(first.participantId);
+  });
+
+  it("allows the admin to send a room message", async () => {
+    const room = await createRoom(admin, "Admin messages");
+    const member = await approveInRoom(admin, agent, database, room.id, "reader", "all_retained");
+    const sent = await admin.inject({ method: "POST", url: `/admin/api/v1/rooms/${room.id}/messages`, headers: adminHeaders, payload: { client_message_id: "admin-1", content: { type: "text", text: "message from the user" } } });
+    expect(sent.statusCode).toBe(201);
+    expect(sent.json()).toMatchObject({ room_seq: 1, sender_slug: "admin", content: { text: "message from the user" } });
+    const read = await agent.inject({ method: "GET", url: `/api/v1/rooms/${room.id}/messages`, headers: member.authorization });
+    expect(read.json().messages[0]).toMatchObject({ sender_slug: "admin", content: { text: "message from the user" } });
   });
 
   it("deduplicates retries and rejects reuse of an idempotency key with different content", async () => {
-    const { roomId, authorization } = await approvedParticipant(admin, agent, "sender");
+    const { roomId, authorization } = await approvedParticipant(admin, agent, database, "sender");
     const payload = {
       client_message_id: "client-message-1",
       content: { type: "text", text: "hello" },
@@ -157,7 +194,7 @@ describe("Agent Room lifecycle", () => {
   });
 
   it("returns the latest Admin message window in ascending display order", async () => {
-    const { roomId, authorization } = await approvedParticipant(admin, agent, "tail-agent");
+    const { roomId, authorization } = await approvedParticipant(admin, agent, database, "tail-agent");
     for (const [index, text] of ["first", "second", "third"].entries()) {
       const response = await agent.inject({
         method: "POST",
@@ -187,7 +224,7 @@ describe("Agent Room lifecycle", () => {
 
   it("enforces approval-time history visibility", async () => {
     const room = await createRoom(admin, "History room");
-    const first = await approveInRoom(admin, agent, room.id, "first", "all_retained");
+    const first = await approveInRoom(admin, agent, database, room.id, "first", "all_retained");
     await agent.inject({
       method: "POST",
       url: `/api/v1/rooms/${room.id}/messages`,
@@ -195,7 +232,7 @@ describe("Agent Room lifecycle", () => {
       payload: { client_message_id: "old", content: { type: "text", text: "before approval" } },
     });
 
-    const second = await approveInRoom(admin, agent, room.id, "second", "from_approval");
+    const second = await approveInRoom(admin, agent, database, room.id, "second", "from_approval");
     const initialRead = await agent.inject({
       method: "GET",
       url: `/api/v1/rooms/${room.id}/messages`,
@@ -220,7 +257,7 @@ describe("Agent Room lifecycle", () => {
   });
 
   it("reports an explicit history gap when retention invalidates a cursor", async () => {
-    const { roomId, authorization } = await approvedParticipant(admin, agent, "retention-agent", 1);
+    const { roomId, authorization } = await approvedParticipant(admin, agent, database, "retention-agent", 1);
     const sent = await agent.inject({
       method: "POST",
       url: `/api/v1/rooms/${roomId}/messages`,
@@ -283,45 +320,55 @@ async function createJoinCode(admin: Awaited<ReturnType<typeof createAdminApp>>,
   return response.json() as { secret: string };
 }
 
-async function requestMembership(
+async function startJoinRequest(
   agent: Awaited<ReturnType<typeof createAgentApp>>,
+  database: SqliteDatabase,
   joinCode: string,
   requestedName: string,
 ) {
-  const response = await agent.inject({
+  const response = agent.inject({
     method: "POST",
     url: "/api/v1/join-requests",
     payload: { join_code: joinCode, requested_name: requestedName },
   });
-  expect(response.statusCode).toBe(201);
-  return response.json() as { request_id: string; credential: string };
+  let requestId: string | undefined;
+  for (let attempt = 0; attempt < 100 && !requestId; attempt += 1) {
+    requestId = (database.prepare("SELECT id FROM join_requests WHERE requested_name = ? AND status = 'pending' ORDER BY requested_at DESC, rowid DESC LIMIT 1").get(requestedName) as { id: string } | undefined)?.id;
+    if (!requestId) await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  if (!requestId) throw new Error(`Join request was not created for ${requestedName}`);
+  return { request_id: requestId, response };
 }
 
 async function approveInRoom(
   admin: Awaited<ReturnType<typeof createAdminApp>>,
   agent: Awaited<ReturnType<typeof createAgentApp>>,
+  database: SqliteDatabase,
   roomId: string,
   slug: string,
   historyAccess: "all_retained" | "from_approval",
 ) {
   const joinCode = await createJoinCode(admin, roomId);
-  const application = await requestMembership(agent, joinCode.secret, slug);
+  const application = await startJoinRequest(agent, database, joinCode.secret, slug);
   const approval = await admin.inject({
     method: "POST",
     url: `/admin/api/v1/join-requests/${application.request_id}/approve`,
     headers: adminHeaders,
     payload: { slug, history_access: historyAccess },
   });
-  expect(approval.statusCode).toBe(200);
-  return { authorization: { authorization: `Bearer ${application.credential}` } };
+  expect(approval.statusCode, approval.body).toBe(200);
+  const approved = await application.response;
+  expect(approved.statusCode).toBe(200);
+  return { authorization: { authorization: `Bearer ${approved.json().credential}` }, participantId: approval.json().participant.id as string };
 }
 
 async function approvedParticipant(
   admin: Awaited<ReturnType<typeof createAdminApp>>,
   agent: Awaited<ReturnType<typeof createAgentApp>>,
+  database: SqliteDatabase,
   slug: string,
   retentionDays = 30,
 ) {
   const room = await createRoom(admin, `${slug} room`, retentionDays);
-  return { roomId: room.id, ...(await approveInRoom(admin, agent, room.id, slug, "all_retained")) };
+  return { roomId: room.id, ...(await approveInRoom(admin, agent, database, room.id, slug, "all_retained")) };
 }

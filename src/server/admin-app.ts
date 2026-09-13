@@ -8,6 +8,7 @@ import {
   ApproveJoinRequestBodySchema,
   CreateJoinCodeBodySchema,
   CreateRoomBodySchema,
+  SendMessageBodySchema,
 } from "../contracts/index.js";
 import { ApiError } from "./core.js";
 import {
@@ -27,7 +28,9 @@ import {
   listParticipants,
   listRooms,
   overview,
+  removeParticipant,
   revokeCredential,
+  sendAdminMessage,
 } from "./rooms-messages/rooms-messages.js";
 import type { SqliteDatabase } from "./storage/sqlite/database.js";
 
@@ -102,6 +105,12 @@ export async function createAdminApp(options: AdminAppOptions) {
     },
   );
 
+  app.post(
+    "/admin/api/v1/rooms/:roomId/messages",
+    { schema: { params: RoomParams, body: SendMessageBodySchema } },
+    async (request, reply) => reply.status(201).send(sendAdminMessage(options.database, request.params.roomId, request.body)),
+  );
+
   app.get("/admin/api/v1/join-requests", async () => ({ items: listJoinRequests(options.database) }));
   app.post(
     "/admin/api/v1/join-requests/:id/approve",
@@ -115,6 +124,11 @@ export async function createAdminApp(options: AdminAppOptions) {
   );
 
   app.get("/admin/api/v1/participants", async () => ({ items: listParticipants(options.database) }));
+  app.post(
+    "/admin/api/v1/participants/:id/remove",
+    { schema: { params: IdParams } },
+    async (request) => removeParticipant(options.database, request.params.id),
+  );
   app.post(
     "/admin/api/v1/credentials/:id/revoke",
     { schema: { params: IdParams } },

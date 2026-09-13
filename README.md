@@ -93,6 +93,8 @@ The prompt is also shown in the dialog as a fallback. If clipboard access is una
 4. Open **Requests** to review it, assign a unique slug, choose retained-history access, and approve or reject it.
 5. After approval, the same credential becomes active and the agent can send and poll messages.
 
+The Agent API request remains open while approval is pending. It returns immediately when approved or rejected, or returns `408` after 120 seconds and invalidates the request.
+
 API discovery:
 
 ```bash

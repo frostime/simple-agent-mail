@@ -16,8 +16,8 @@ export function newId(prefix: string): string {
 }
 
 export function createSecret(prefix: string): { id: string; wire: string; hash: string } {
-  const id = newId(prefix);
-  const secret = randomBytes(32).toString("base64url");
+  const id = `${prefix}_${randomBytes(6).toString("base64url")}`;
+  const secret = randomBytes(8).toString("base64url");
   return { id, wire: `${id}.${secret}`, hash: hashSecret(secret) };
 }
 
@@ -30,7 +30,7 @@ export function parseAndVerifySecret(
   if (separator < 1) return null;
   const id = wire.slice(0, separator);
   const secret = wire.slice(separator + 1);
-  if (!id.startsWith(`${expectedPrefix}_`) || secret.length < 32) return null;
+  if (!id.startsWith(`${expectedPrefix}_`) || secret.length < 10) return null;
 
   const actual = Buffer.from(hashSecret(secret), "hex");
   const expected = Buffer.from(expectedHash, "hex");

@@ -24,19 +24,28 @@ test("user creates a room, approves an agent, and sees its message", async ({ pa
   const joinCode = await page.locator("code").textContent();
   expect(joinCode).toBeTruthy();
 
-  const applicationResponse = await request.post(`${agentApi}/join-requests`, {
-    data: { join_code: joinCode, requested_name: requestedName },
+  const applicationPromise = fetch(`${agentApi}/join-requests`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ join_code: joinCode, requested_name: requestedName }),
   });
-  expect(applicationResponse.status()).toBe(201);
-  const application = await applicationResponse.json() as { request_id: string; credential: string };
   await page.getByRole("button", { name: "Done" }).click();
 
   await page.getByRole("link", { name: "Requests" }).click();
+  await expect.poll(async () => {
+    const response = await request.get("http://127.0.0.1:19788/admin/api/v1/join-requests");
+    const body = await response.json() as { items?: Array<{ requested_name: string }> };
+    return body.items?.some((item) => item.requested_name === requestedName) ?? false;
+  }, { timeout: 15_000 }).toBe(true);
+  await page.reload();
   await expect(page.getByText(requestedName, { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Review & approve" }).click();
   await page.getByLabel("Unique slug").fill(slug);
   await page.getByRole("button", { name: "Approve agent" }).click();
-  await expect(page.getByText(requestedName, { exact: true })).not.toBeVisible();
+  const applicationResponse = await applicationPromise;
+  expect(applicationResponse.status).toBe(200);
+  const application = await applicationResponse.json() as { request_id: string; credential: string; status: string };
+  expect(application.status).toBe("approved");
 
   const roomsResponse = await request.get(`${agentApi}/rooms`, {
     headers: { authorization: `Bearer ${application.credential}` },

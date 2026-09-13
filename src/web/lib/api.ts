@@ -42,6 +42,7 @@ export interface ParticipantSummary {
   roomName: string;
   credentialId: string | null;
   credentialState: "active" | "revoked" | "expired" | "none";
+  participantStatus: "active" | "removed";
   joinedAt: string;
 }
 
@@ -240,7 +241,7 @@ export const adminApi = {
 
   async participants(): Promise<ListResponse<ParticipantSummary>> {
     const result = await request<ListResponse<{
-      id: string; slug: string; display_name: string;
+      id: string; slug: string; display_name: string; status: "active" | "removed";
       memberships: Array<{ room_id: string; room_name: string; joined_at: string }>;
       credentials: Array<{ id: string; room_id: string; state: "active" | "revoked" | "expired" }>;
     }>>("/participants");
@@ -255,6 +256,7 @@ export const adminApi = {
           roomName: membership.room_name,
           credentialId: credential?.id ?? null,
           credentialState: credential?.state ?? "none",
+          participantStatus: participant.status,
           joinedAt: membership.joined_at,
         };
       })),
@@ -262,4 +264,17 @@ export const adminApi = {
   },
 
   revokeCredential: (credentialId: string) => request(`/credentials/${credentialId}/revoke`, { method: "POST" }),
+
+  sendAdminMessage: (roomId: string, input: { clientMessageId: string; text: string; replyToMessageId?: string }) =>
+    request(`/rooms/${roomId}/messages`, {
+      method: "POST",
+      body: JSON.stringify({
+        client_message_id: input.clientMessageId,
+        content: { type: "text", text: input.text },
+        ...(input.replyToMessageId ? { reply_to_message_id: input.replyToMessageId } : {}),
+      }),
+    }),
+
+  removeParticipant: (participantId: string) => request(`/participants/${participantId}/remove`, { method: "POST" }),
 };
+

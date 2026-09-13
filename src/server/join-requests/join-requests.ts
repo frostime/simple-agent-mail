@@ -24,6 +24,44 @@ interface JoinRequestRow {
   history_access: "all_retained" | "from_approval" | null;
 }
 
+const joinRequestWaiters = new Map<string, Set<() => void>>();
+
+export async function waitForJoinRequest(
+  database: SqliteDatabase,
+  requestId: string,
+  wireCredential: string,
+  waitMs = 120_000,
+) {
+  const credential = authenticateCredential(database, wireCredential);
+  if (credential.join_request_id !== requestId) {
+    throw new ApiError(403, "request_scope_mismatch", "The credential does not grant access to this request.");
+  }
+
+  return new Promise<ReturnType<typeof joinRequestResult>>((resolve) => {
+    let settled = false;
+    let timer: NodeJS.Timeout;
+    const wake = () => finish();
+    const finish = (forcedStatus?: "timeout") => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const waiters = joinRequestWaiters.get(requestId);
+      waiters?.delete(wake);
+      if (waiters?.size === 0) joinRequestWaiters.delete(requestId);
+      resolve(joinRequestResult(database, requestId, wireCredential, forcedStatus));
+    };
+    timer = setTimeout(() => {
+      const expired = expireWaitingRequest(database, requestId);
+      finish(expired ? "timeout" : undefined);
+    }, waitMs);
+    const waiters = joinRequestWaiters.get(requestId) ?? new Set<() => void>();
+    waiters.add(wake);
+    joinRequestWaiters.set(requestId, waiters);
+
+    if (getJoinRequest(database, requestId).status !== "pending") finish();
+  });
+}
+
 export function createJoinRequest(database: SqliteDatabase, body: CreateJoinRequestBody) {
   refreshExpiredJoinState(database);
   const requestedName = body.requested_name.trim();
@@ -45,7 +83,7 @@ export function createJoinRequest(database: SqliteDatabase, body: CreateJoinRequ
   const requestId = newId("req");
   const credential = createSecret("cred");
   const requestedAt = nowIso();
-  const expiresAt = futureIso(24);
+  const expiresAt = new Date(Date.now() + 120_000).toISOString();
   const insert = database.transaction(() => {
     database.prepare(
       `INSERT INTO join_requests
@@ -110,6 +148,9 @@ export function approveJoinRequest(database: SqliteDatabase, requestId: string, 
       | undefined;
     if (!room) throw new ApiError(404, "room_not_found", "The room no longer exists.");
 
+    if (body.slug === "admin") {
+      throw new ApiError(409, "slug_reserved", "The admin slug is reserved for user messages.");
+    }
     const participantId = newId("participant");
     const membershipId = newId("membership");
     const decidedAt = nowIso();
@@ -146,6 +187,7 @@ export function approveJoinRequest(database: SqliteDatabase, requestId: string, 
   });
 
   approve();
+  notifyJoinRequestWaiters(requestId);
   const request = getJoinRequest(database, requestId);
   const participant = database
     .prepare("SELECT id, slug, display_name, created_at FROM participants WHERE id = ?")
@@ -172,6 +214,7 @@ export function rejectJoinRequest(database: SqliteDatabase, requestId: string) {
     recordAudit(database, "reject", "join_request", requestId);
   });
   reject();
+  notifyJoinRequestWaiters(requestId);
   return { request: getJoinRequest(database, requestId) };
 }
 
@@ -205,6 +248,29 @@ export function revokeJoinCode(database: SqliteDatabase, codeId: string) {
   };
 }
 
+function joinRequestResult(
+  database: SqliteDatabase,
+  requestId: string,
+  wireCredential: string,
+  forcedStatus?: "timeout",
+) {
+  const request = getJoinRequest(database, requestId);
+  const participant = request.participant_id
+    ? database.prepare("SELECT id, slug, display_name, created_at FROM participants WHERE id = ?").get(request.participant_id)
+    : null;
+  return {
+    request_id: requestId,
+    credential: wireCredential,
+    status: forcedStatus ?? (request.status === "approved" ? "approved" : request.status === "rejected" ? "rejected" : "timeout"),
+    expires_at: request.expires_at,
+    participant,
+  };
+}
+
+function notifyJoinRequestWaiters(requestId: string): void {
+  for (const wake of joinRequestWaiters.get(requestId) ?? []) wake();
+}
+
 const joinRequestSelect = `
   SELECT jr.id, jr.room_id, r.name AS room_name, jr.requested_name, jr.status,
          jr.requested_at, jr.expires_at, jr.decided_at, jr.participant_id, jr.history_access
@@ -214,6 +280,18 @@ function getJoinRequest(database: SqliteDatabase, requestId: string): JoinReques
   const request = database.prepare(joinRequestSelect + " WHERE jr.id = ?").get(requestId) as JoinRequestRow | undefined;
   if (!request) throw new ApiError(404, "join_request_not_found", "The join request was not found.");
   return request;
+}
+
+function expireWaitingRequest(database: SqliteDatabase, requestId: string): boolean {
+  const expire = database.transaction(() => {
+    const timestamp = nowIso();
+    const result = database.prepare("UPDATE join_requests SET status = 'expired', decided_at = ? WHERE id = ? AND status = 'pending'").run(timestamp, requestId);
+    if (result.changes) {
+      database.prepare("UPDATE credentials SET state = 'expired', expires_at = ? WHERE join_request_id = ? AND state = 'pending_request'").run(timestamp, requestId);
+    }
+    return result.changes > 0;
+  });
+  return expire();
 }
 
 function expirePendingRequest(database: SqliteDatabase, requestId: string): void {
