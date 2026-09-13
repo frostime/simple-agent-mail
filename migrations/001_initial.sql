@@ -12,7 +12,9 @@ CREATE TABLE rooms (
 CREATE TABLE participants (
   id TEXT PRIMARY KEY,
   slug TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  released_slug TEXT,
   display_name TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'removed')),
   created_at TEXT NOT NULL
 );
 
