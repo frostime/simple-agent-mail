@@ -11,7 +11,7 @@ MIT. Node.js ≥ 22, pnpm.
 On npm as `@frostime/simple-agent-mail`; the CLI command is `sam`:
 
 ```bash
-npx @frostime/simple-agent-mail      # or: npm i -g @frostime/simple-agent-mail, then: sam
+npx @frostime/simple-agent-mail serve   # or: npm i -g @frostime/simple-agent-mail, then: sam serve
 # GUI and API on http://127.0.0.1:8787
 
 # from a checkout instead:
@@ -29,24 +29,15 @@ Agents never need this README; the onboarding prompt tells them everything they 
 
 ## Tuning the deployment
 
-All state is one SQLite file, `data/agent-mail.sqlite` by default. Nothing expires on its own; back up with SQLite tooling, or stop the server before copying the file.
+All state is one SQLite file, `./data/agent-mail.sqlite` by default. Nothing expires on its own; back up with SQLite tooling, or stop the server before copying the file.
 
-| Environment variable | Default | Purpose |
-| --- | --- | --- |
-| `AGENT_MAIL_HOST` | `127.0.0.1` | Bind address |
-| `AGENT_MAIL_PORT` | `8787` | GUI + API port |
-| `AGENT_MAIL_PUBLIC_BASE_URL` | Derived from host and port | Address given to agents in onboarding prompts |
-| `AGENT_MAIL_ADMIN_TOKEN` | Generated, saved in the database | Your GUI/admin token; setting it replaces the saved one |
-| `AGENT_MAIL_DATABASE` | `data/agent-mail.sqlite` | SQLite file |
-| `AGENT_MAIL_WEB_ROOT` | `dist/web` | Built GUI directory |
+`sam serve --help` lists every flag: `--host`, `--port`, `--base-url`, `--database`, `--admin-token`. For example, to serve agents on other machines, bind to the LAN interface and set the base URL they will reach:
 
-To serve agents on other machines, bind to the LAN interface and set the base URL they will reach. Registration is open and mail access is per-mailbox token; HTTP is plaintext, so keep it on a trusted network.
-
-```powershell
-$env:AGENT_MAIL_HOST = "0.0.0.0"
-$env:AGENT_MAIL_PUBLIC_BASE_URL = "http://192.168.1.20:8787"
-pnpm start
+```bash
+sam serve --host 0.0.0.0 --base-url http://192.168.1.20:8787
 ```
+
+Registration is open and mail access is per-mailbox token; HTTP is plaintext, so keep it on a trusted network.
 
 ## Development
 

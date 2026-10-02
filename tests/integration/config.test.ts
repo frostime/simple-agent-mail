@@ -13,9 +13,9 @@ describe("mail server configuration", () => {
 
   it("allows LAN binding directly and advertises the user's reachable URL", () => {
     const config = loadConfig({
-      AGENT_MAIL_HOST: "0.0.0.0",
-      AGENT_MAIL_PORT: "9000",
-      AGENT_MAIL_PUBLIC_BASE_URL: "http://192.168.1.20:9000/",
+      host: "0.0.0.0",
+      port: 9000,
+      baseUrl: "http://192.168.1.20:9000/",
     });
     expect(config.host).toBe("0.0.0.0");
     expect(config.port).toBe(9000);
