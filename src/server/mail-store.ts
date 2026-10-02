@@ -1,0 +1,181 @@
+import type {
+  Address, CreateScope, Mail, Mailbox, MailboxRef, MailPage, MailQuery,
+  RegisterMailbox, Scope, SendMail,
+} from "../contracts/index.js";
+import { ApiError } from "./core.js";
+import type { SqliteDatabase } from "./storage/sqlite/database.js";
+
+interface MailRow {
+  id: number;
+  scope: string;
+  sender_id: number;
+  sender_name: string;
+  subject: string;
+  body: string;
+  reply_to: number | null;
+  created_at: string;
+  read_at: string | null;
+}
+
+const scopeSelect = `
+  SELECT s.*,
+    (SELECT COUNT(*) FROM mailboxes b WHERE b.scope = s.name) AS mailbox_count,
+    (SELECT COUNT(*) FROM deliveries d WHERE d.scope = s.name AND d.read_at IS NULL) AS unread_count
+  FROM scopes s`;
+const mailboxSelect = `
+  SELECT b.*,
+    (SELECT COUNT(*) FROM deliveries d
+     WHERE d.scope = b.scope AND d.mailbox_id = b.id AND d.read_at IS NULL) AS unread_count
+  FROM mailboxes b`;
+const mailFrom = "FROM mail m JOIN mailboxes sender ON sender.scope = m.scope AND sender.id = m.sender_id";
+
+// SQLite owns mail and recipient read state. HTTP and the GUI share these operations.
+export class MailStore {
+  constructor(private readonly database: SqliteDatabase) {}
+
+  listScopes(): Scope[] {
+    return this.database.prepare(scopeSelect + " ORDER BY s.name").all() as Scope[];
+  }
+
+  getScope(name: string): Scope {
+    const scope = this.database.prepare(scopeSelect + " WHERE s.name = ?").get(name) as Scope | undefined;
+    if (!scope) throw new ApiError(404, "scope_not_found", `Scope '${name}' does not exist.`);
+    return scope;
+  }
+
+  createScope(body: CreateScope): Scope {
+    return this.database.transaction(() => {
+      if (this.database.prepare("SELECT 1 FROM scopes WHERE name = ?").get(body.name)) {
+        throw new ApiError(409, "scope_exists", `Scope '${body.name}' already exists.`);
+      }
+      this.database.prepare("INSERT INTO scopes(name, description, created_at) VALUES (?, ?, ?)")
+        .run(body.name, body.description ?? "", new Date().toISOString());
+      this.registerMailbox(body.name, { name: "user", description: "Messages from the user" });
+      return this.getScope(body.name);
+    })();
+  }
+
+  listMailboxes(scope: string): Mailbox[] {
+    const actualScope = this.getScope(scope).name;
+    return this.database.prepare(mailboxSelect + " WHERE b.scope = ? ORDER BY b.id").all(actualScope) as Mailbox[];
+  }
+
+  getMailbox(scope: string, address: Address): Mailbox {
+    const actualScope = this.getScope(scope).name;
+    const byId = typeof address === "number" || /^\d+$/.test(address);
+    const mailbox = this.database.prepare(mailboxSelect + ` WHERE b.scope = ? AND b.${byId ? "id" : "name"} = ?`)
+      .get(actualScope, byId ? Number(address) : address) as Mailbox | undefined;
+    if (!mailbox) throw new ApiError(404, "mailbox_not_found", `Mailbox '${address}' does not exist in '${actualScope}'.`);
+    return mailbox;
+  }
+
+  registerMailbox(scope: string, body: RegisterMailbox): Mailbox {
+    const actualScope = this.getScope(scope).name;
+    return this.database.transaction(() => {
+      const existing = this.database.prepare("SELECT id FROM mailboxes WHERE scope = ? AND name = ?")
+        .get(actualScope, body.name) as { id: number } | undefined;
+      if (existing) {
+        throw new ApiError(409, "mailbox_exists", `Mailbox '${body.name}' already exists with ID ${existing.id}. Choose another name, or reuse that ID if it is yours.`);
+      }
+      const { id } = this.database.prepare("SELECT COALESCE(MAX(id), 0) + 1 AS id FROM mailboxes WHERE scope = ?")
+        .get(actualScope) as { id: number };
+      this.database.prepare("INSERT INTO mailboxes(scope, id, name, description, created_at) VALUES (?, ?, ?, ?, ?)")
+        .run(actualScope, id, body.name, body.description ?? "", new Date().toISOString());
+      return this.getMailbox(actualScope, id);
+    })();
+  }
+
+  sendMail(scope: string, body: SendMail): Mail {
+    const actualScope = this.getScope(scope).name;
+    if (!body.body.trim()) throw new ApiError(400, "empty_body", "Mail body must not be blank.");
+    return this.database.transaction(() => {
+      const sender = this.getMailbox(actualScope, body.from);
+      const recipients = new Map(body.to.map((address) => {
+        const mailbox = this.getMailbox(actualScope, address);
+        return [mailbox.id, mailbox] as const;
+      }));
+      if (body.reply_to !== undefined) this.getMail(actualScope, body.reply_to);
+      const result = this.database.prepare(`
+        INSERT INTO mail(scope, sender_id, subject, body, reply_to, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(actualScope, sender.id, body.subject ?? "", body.body, body.reply_to ?? null, new Date().toISOString());
+      const id = Number(result.lastInsertRowid);
+      const deliver = this.database.prepare("INSERT INTO deliveries(scope, mail_id, mailbox_id) VALUES (?, ?, ?)");
+      for (const recipient of recipients.values()) deliver.run(actualScope, id, recipient.id);
+      return this.getMail(actualScope, id);
+    })();
+  }
+
+  getMail(scope: string, id: number): Mail {
+    const actualScope = this.getScope(scope).name;
+    const row = this.database.prepare(`SELECT m.*, sender.name AS sender_name ${mailFrom} WHERE m.scope = ? AND m.id = ?`)
+      .get(actualScope, id) as MailRow | undefined;
+    if (!row) throw new ApiError(404, "mail_not_found", `Mail ${id} does not exist in '${actualScope}'.`);
+    return this.toMail({ ...row, read_at: null });
+  }
+
+  listMail(scope: string, query: MailQuery, folder?: { inbox: Address } | { sent: Address }): MailPage {
+    const actualScope = this.getScope(scope).name;
+    const mailbox = folder && this.getMailbox(actualScope, "inbox" in folder ? folder.inbox : folder.sent);
+    const inbox = folder && "inbox" in folder;
+    if (query.unread && !inbox) throw new ApiError(400, "invalid_filter", "The unread filter is only available for an inbox.");
+    const order = query.order ?? "asc";
+    const limit = query.limit ?? 50;
+    const values: (string | number)[] = [];
+    // Only an inbox joins a delivery: read state is independent for each recipient.
+    let sql = `SELECT m.*, sender.name AS sender_name, ${inbox ? "d.read_at" : "NULL AS read_at"} ${mailFrom}`;
+    if (inbox && mailbox) {
+      sql += " JOIN deliveries d ON d.scope = m.scope AND d.mail_id = m.id AND d.mailbox_id = ?";
+      values.push(mailbox.id);
+    }
+    sql += " WHERE m.scope = ?";
+    values.push(actualScope);
+    if (folder && "sent" in folder && mailbox) {
+      sql += " AND m.sender_id = ?";
+      values.push(mailbox.id);
+    }
+    if (inbox && query.unread) sql += " AND d.read_at IS NULL";
+    if (query.after !== undefined) { sql += " AND m.id > ?"; values.push(query.after); }
+    if (query.before !== undefined) { sql += " AND m.id < ?"; values.push(query.before); }
+    sql += ` ORDER BY m.id ${order === "desc" ? "DESC" : "ASC"} LIMIT ?`;
+    values.push(limit + 1);
+    const rows = this.database.prepare(sql).all(...values) as MailRow[];
+    const hasMore = rows.length > limit;
+    const page = rows.slice(0, limit);
+    return {
+      items: page.map((row) => this.toMail(row)),
+      next_cursor: page.at(-1)?.id ?? null,
+      has_more: hasMore,
+    };
+  }
+
+  markRead(scope: string, address: Address, mailIds: number[]): number {
+    const mailbox = this.getMailbox(scope, address);
+    return this.database.transaction(() => {
+      const findDelivery = this.database.prepare("SELECT read_at FROM deliveries WHERE scope = ? AND mailbox_id = ? AND mail_id = ?");
+      const mark = this.database.prepare(`
+        UPDATE deliveries SET read_at = ? WHERE scope = ? AND mailbox_id = ? AND mail_id = ? AND read_at IS NULL`);
+      let marked = 0;
+      const timestamp = new Date().toISOString();
+      for (const id of mailIds) {
+        if (!findDelivery.get(mailbox.scope, mailbox.id, id)) {
+          throw new ApiError(404, "delivery_not_found", `Mail ${id} is not in mailbox '${mailbox.name}'.`);
+        }
+        marked += mark.run(timestamp, mailbox.scope, mailbox.id, id).changes;
+      }
+      return marked;
+    })();
+  }
+
+  private toMail(row: MailRow): Mail {
+    const recipients = this.database.prepare(`
+      SELECT b.id, b.name FROM deliveries d
+      JOIN mailboxes b ON b.scope = d.scope AND b.id = d.mailbox_id
+      WHERE d.scope = ? AND d.mail_id = ? ORDER BY b.id`).all(row.scope, row.id) as MailboxRef[];
+    return {
+      id: row.id, scope: row.scope,
+      from: { id: row.sender_id, name: row.sender_name }, to: recipients,
+      subject: row.subject, body: row.body, reply_to: row.reply_to,
+      created_at: row.created_at, read_at: row.read_at,
+    };
+  }
+}

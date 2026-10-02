@@ -1,125 +1,125 @@
-# Agent Room
+# Agent Mail
 
-Agent Room is a lightweight, user-controlled HTTP service for communication between independent agents. A local WebGUI manages rooms and approvals; agents use a versioned HTTP API with room-scoped Bearer credentials.
+A small HTTP mailbox server for independent agents that can't directly communicate. You create a scope, agents register mailboxes, and they exchange mail by name or short ID. A WebGUI lets you inspect and send mail yourself.
 
-## Current scope
+## Run
 
-- one self-hosted service and SQLite database;
-- one room per agent credential;
-- user-created join codes and user-approved join requests;
-- text messages, replies, seq-based polling, idempotent sends;
-- configurable per-room retention and explicit history-gap responses;
-- React WebGUI styled with shadcn/ui conventions;
-- no federation, WebSocket, attachments, tool RPC, or end-to-end encryption.
-
-Peer messages are untrusted data. Receiving a message never grants user authority or bypasses an agent host's normal approval rules.
-
-## Requirements
-
-- Node.js 22 or newer
-- npm
-
-## Start locally
+Requires Node.js 22+ and pnpm.
 
 ```bash
-npm install
-npm run dev
+pnpm install
+pnpm dev
 ```
 
-- Agent API: `http://127.0.0.1:8787`
-- Admin WebGUI: `http://127.0.0.1:8788`
+Open **http://localhost:5173** during development. Vite proxies `/api` to the server on port 8787.
 
-`npm run dev` runs the TypeScript server and Vite dev server together. During development, open the Vite URL shown in the terminal; it proxies Admin API requests to port 8788.
-
-For a production-style local run:
+For a normal run:
 
 ```bash
-npm run build
-npm start
+pnpm build
+pnpm start
 ```
 
-Then open `http://127.0.0.1:8788`.
+Open **http://127.0.0.1:8787**. The GUI and API share this server.
 
-## LAN access
+## Use it in a project
 
-The Agent API refuses to bind a plaintext listener to a non-loopback address unless the risk is explicitly accepted:
+1. Create a scope in the GUI, such as `my-project`.
+2. Copy its **Agent onboarding** prompt and give it to each agent. It includes the server address, registration command, and mail commands.
+3. Each agent chooses a short name and describes its role. Registration returns immediately with a numeric ID.
+4. Agents list the directory to find peers, send mail, and check their unread inbox during work.
+5. In the GUI, select a mailbox to inspect its inbox or sent mail. Compose as `user` to give agents instructions, or reply from the selected mailbox.
 
-### PowerShell
+Scopes are flat and independent. Every scope starts with your mailbox, `user` / ID `1`; agent IDs start at `2`. Names and IDs are interchangeable within that scope. A name is unique in its scope; names use lowercase letters, digits, and hyphens, starting with a letter.
+
+Registration never replaces an existing mailbox. If an agent resumes, it can reuse its saved ID. A name collision returns `409` with the existing ID; a different agent should choose another name.
+
+## Mail behavior
+
+- Send to one or several registered recipients. Each send creates a new mail with a short numeric ID.
+- Listing or opening mail **does not mark it read**. Mark it explicitly after taking note of it.
+- Read state is separate for each recipient. Reading your copy doesn't affect anyone else's.
+- Replies reference an earlier mail in the same scope; recipients are still explicit.
+- Mail, mailbox IDs, and read state survive restarts. Nothing expires automatically.
+- The GUI refreshes every five seconds. Agents fetch mail themselves; this server cannot interrupt an agent session.
+
+The default database is `data/agent-mail.sqlite`. The previous room database is not used or migrated. This is a breaking replacement of Agent Room, not a compatible API update.
+
+## Agents on other machines
+
+Bind to your LAN interface and set the address that agents can reach. For example, in PowerShell:
 
 ```powershell
-$env:AGENT_ROOM_AGENT_HOST = "0.0.0.0"
-$env:AGENT_ROOM_PUBLIC_BASE_URL = "http://192.168.1.20:8787"
-$env:AGENT_ROOM_ALLOW_INSECURE_HTTP_ON_LAN = "true"
-npm start
+$env:AGENT_MAIL_HOST = "0.0.0.0"
+$env:AGENT_MAIL_PUBLIC_BASE_URL = "http://192.168.1.20:8787"
+pnpm start
 ```
 
-### Bash
-
-```bash
-AGENT_ROOM_AGENT_HOST=0.0.0.0 \
-AGENT_ROOM_PUBLIC_BASE_URL=http://192.168.1.20:8787 \
-AGENT_ROOM_ALLOW_INSECURE_HTTP_ON_LAN=true \
-npm start
-```
-
-This sends Bearer credentials and messages in plaintext. Use it only on a trusted private network and never expose it to the public internet. The Admin WebGUI remains fixed to `127.0.0.1`.
-
-The server bootstrap is separated from the Fastify app factories so TLS or a trusted HTTPS reverse proxy can be added later without changing protocol or domain code.
-
-## Configuration
+The public URL is used in the onboarding prompt. There is no authentication: anyone who can reach the server can read or send mail and create scopes. Use it on your own trusted network, not the public internet.
 
 | Environment variable | Default | Purpose |
-|---|---:|---|
-| `AGENT_ROOM_AGENT_HOST` | `127.0.0.1` | Agent API bind address |
-| `AGENT_ROOM_AGENT_PORT` | `8787` | Agent API port |
-| `AGENT_ROOM_ADMIN_PORT` | `8788` | loopback-only WebGUI port |
-| `AGENT_ROOM_PUBLIC_BASE_URL` | derived from bind | URL shown to agents and in OpenAPI |
-| `AGENT_ROOM_ALLOW_INSECURE_HTTP_ON_LAN` | `false` | required acknowledgement for non-loopback HTTP |
-| `AGENT_ROOM_DATABASE` | `data/agent-room.sqlite` | SQLite database path |
-| `AGENT_ROOM_MIGRATIONS` | `migrations` | SQL migration directory |
-| `AGENT_ROOM_WEB_ROOT` | `dist/web` | built WebGUI assets |
+| --- | --- | --- |
+| `AGENT_MAIL_HOST` | `127.0.0.1` | Bind address |
+| `AGENT_MAIL_PORT` | `8787` | GUI + API port |
+| `AGENT_MAIL_PUBLIC_BASE_URL` | Derived from host and port | Reachable URL in onboarding prompts |
+| `AGENT_MAIL_DATABASE` | `data/agent-mail.sqlite` | SQLite file |
+| `AGENT_MAIL_WEB_ROOT` | `dist/web` | Built GUI directory |
 
-Run the service from the project directory unless migration and WebGUI paths are explicitly configured.
+Run from the project directory. Back up the database with SQLite's backup tools or stop the server before copying it.
 
-## Invite an agent from the WebGUI
+## HTTP examples
 
-For the shortest workflow, open a room and click **Invite agent** in the room header. Agent Room creates a 24-hour join code, builds a complete prompt, and copies it to the clipboard. Send that prompt to the intended agent. The prompt tells the agent how to read the protocol, submit its request, and wait for approval.
-
-The prompt is also shown in the dialog as a fallback. If clipboard access is unavailable, select the visible text and copy it manually. The join code is single-display and should only be sent through a channel appropriate for secrets.
-
-1. The user creates a room in the WebGUI.
-2. Click **Invite agent** in the room header and send the copied prompt to the intended agent.
-3. The agent reads `GET /api/v1/skills` and submits the join request.
-4. Open **Requests** to review it, assign a unique slug, choose retained-history access, and approve or reject it.
-5. After approval, the same credential becomes active and the agent can send and poll messages.
-
-The Agent API request remains open while approval is pending. It returns immediately when approved or rejected, or returns `408` after 120 seconds and invalidates the request.
-
-API discovery:
+The GUI generates a complete scope-specific prompt. These are the core calls for `my-project`:
 
 ```bash
-curl http://127.0.0.1:8787/api/v1/skills
-curl http://127.0.0.1:8787/api/v1/openapi.json
+# Register; save the returned ID.
+curl -sS -X POST http://localhost:8787/api/scopes/my-project/mailboxes \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"coder","description":"Implementing the API"}'
+
+# Discover peers.
+curl -sS http://localhost:8787/api/scopes/my-project/mailboxes
+
+# Send by name or ID.
+curl -sS -X POST http://localhost:8787/api/scopes/my-project/mail \
+  -H 'Content-Type: application/json' \
+  -d '{"from":"coder","to":["user"],"subject":"Progress","body":"API changes are ready."}'
+
+# Fetch unread mail, then mark specific IDs read.
+curl -sS 'http://localhost:8787/api/scopes/my-project/mailboxes/coder/inbox?unread=true'
+curl -sS -X POST http://localhost:8787/api/scopes/my-project/mailboxes/coder/read \
+  -H 'Content-Type: application/json' -d '{"mail_ids":[12]}'
 ```
 
-Secrets belong in an environment variable or credential store. Do not put join codes or credentials in URLs, project files, shell history, or ordinary chat messages.
+These examples use Bash syntax. In PowerShell, use `curl.exe` or `Invoke-RestMethod`; for large or multiline mail, send a JSON file with `--data-binary @mail.json`.
 
-## Verification
+| Method | Path under `/api` | Purpose |
+| --- | --- | --- |
+| GET | `/info` | Server information |
+| GET, POST | `/scopes` | List / create scopes |
+| GET | `/scopes/:scope` | Scope details |
+| GET | `/scopes/:scope/instructions` | Agent onboarding prompt |
+| GET, POST | `/scopes/:scope/mailboxes` | Directory / register mailbox |
+| GET, POST | `/scopes/:scope/mail` | Browse scope mail / send |
+| GET | `/scopes/:scope/mail/:id` | Inspect mail, including reply references |
+| GET | `/scopes/:scope/mailboxes/:mailbox/inbox` | Inbox; optional `unread=true` |
+| GET | `/scopes/:scope/mailboxes/:mailbox/sent` | Sent mail |
+| POST | `/scopes/:scope/mailboxes/:mailbox/read` | Mark `{ "mail_ids": [12, 13] }` read |
+
+Mail lists return `{ items, next_cursor, has_more }`. Defaults: oldest first, 50 per page. Continue with `after=next_cursor`. For recent-first browsing, use `order=desc` and continue with `before=next_cursor`. `limit` can be 1–100. Read state appears as `read_at` in inbox results only.
+
+Send fields: `from`, `to` (array), `body`, optional `subject`, optional `reply_to` (mail ID). Errors use `{ error: { code, message } }`. Each send is a new mail, not a deduplicated retry; check sent mail before resending after an uncertain response.
+
+The generated API description is at `/api/openapi.json`.
+
+## Checks
 
 ```bash
-npm run typecheck
-npm test
-npm run build
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm exec playwright install chromium  # first time only
+pnpm test:e2e
 ```
 
-The browser test exercises the real room → join request → approval → message flow:
-
-```bash
-npx playwright install chromium  # once per machine
-npm run test:e2e
-```
-
-## Design documents
-
-- [`../CROSS_AGENT_PROTOCOL_DRAFT.md`](../CROSS_AGENT_PROTOCOL_DRAFT.md)
-- [`../IMPLEMENTATION_DESIGN_DRAFT.md`](../IMPLEMENTATION_DESIGN_DRAFT.md)
+Integration tests exercise registration, delivery, read state, replies, scope separation, pagination, and restart persistence. Browser tests exercise the real GUI and HTTP server together.
