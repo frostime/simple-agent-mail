@@ -13,12 +13,11 @@ export const RegisterMailboxSchema = Type.Object({
   description: Type.Optional(Type.String()),
 });
 export const SendMailSchema = Type.Object({
-  from: AddressSchema,
   to: Type.Array(AddressSchema, { minItems: 1 }),
   subject: Type.Optional(Type.String()),
   body: Type.String({ minLength: 1 }),
   reply_to: Type.Optional(Type.Integer({ minimum: 1 })),
-});
+}, { additionalProperties: false });
 export const MarkReadSchema = Type.Object({
   mail_ids: Type.Array(Type.Integer({ minimum: 1 }), { minItems: 1, uniqueItems: true }),
 });
@@ -47,6 +46,11 @@ export interface Mailbox extends MailboxRef {
   created_at: string;
   unread_count: number;
 }
+export interface RegisteredMailbox extends Mailbox {
+  token: string;
+}
+export type DirectoryMailbox = Omit<Mailbox, "unread_count">;
+
 export interface Mail {
   id: number;
   scope: string;

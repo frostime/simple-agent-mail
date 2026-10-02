@@ -1,173 +1,244 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Mail, Mailbox, MailPage } from "../../src/contracts/index.js";
+import type { Mail, Mailbox, MailPage, RegisteredMailbox } from "../../src/contracts/index.js";
 import { createApp } from "../../src/server/app.js";
+import { loadAdminToken } from "../../src/server/auth.js";
 import { openDatabase } from "../../src/server/storage/sqlite/database.js";
 
 const migrations = path.resolve("migrations");
 const baseUrl = "http://192.168.1.20:8787";
+const adminToken = "test-admin-token";
+const root = "/api/scopes/project";
+const adminRoot = "/api/admin/scopes/project";
 let database: ReturnType<typeof openDatabase>;
 let app: Awaited<ReturnType<typeof createApp>>;
 
-async function post(url: string, payload: object) {
-  return app.inject({ method: "POST", url, payload });
+function post(url: string, payload: object, token?: string) {
+  return app.inject({ method: "POST", url, payload, headers: token ? { authorization: `Bearer ${token}` } : {} });
 }
-async function inbox(name: string, query = "") {
-  const response = await app.inject(`/api/scopes/project/mailboxes/${name}/inbox${query}`);
+function get(url: string, token?: string) {
+  return app.inject({ method: "GET", url, headers: token ? { authorization: `Bearer ${token}` } : {} });
+}
+async function createScope(name: string) {
+  expect((await post("/api/admin/scopes", { name, description: "Daily work" }, adminToken)).statusCode).toBe(201);
+}
+async function register(name: string, scope = "project") {
+  const response = await post(`/api/scopes/${scope}/mailboxes`, { name, description: `Role of ${name}` });
+  expect(response.statusCode).toBe(201);
+  return response.json<RegisteredMailbox>();
+}
+async function inbox(box: RegisteredMailbox, query = "") {
+  const response = await get(`/api/scopes/${box.scope}/mailboxes/${box.id}/inbox${query}`, box.token);
   expect(response.statusCode).toBe(200);
   return response.json<MailPage>();
 }
-async function register(scope: string, name: string) {
-  const response = await post(`/api/scopes/${scope}/mailboxes`, { name, description: `Role of ${name}` });
+async function send(sender: RegisteredMailbox, body: object) {
+  const response = await post(`/api/scopes/${sender.scope}/mail`, body, sender.token);
   expect(response.statusCode).toBe(201);
-  return response.json<Mailbox>();
+  return response.json<Mail>();
 }
-async function send(body: object) {
-  const response = await post("/api/scopes/project/mail", body);
+async function sendAsUser(body: object) {
+  const response = await post(`${adminRoot}/mail`, body, adminToken);
   expect(response.statusCode).toBe(201);
   return response.json<Mail>();
 }
 
 beforeEach(async () => {
   database = openDatabase(":memory:", migrations);
-  app = await createApp({ database, publicBaseUrl: baseUrl });
-  expect((await post("/api/scopes", { name: "project", description: "Daily work" })).statusCode).toBe(201);
+  app = await createApp({ database, publicBaseUrl: baseUrl, adminToken });
+  await createScope("project");
 });
 afterEach(async () => {
   await app.close();
   database.close();
 });
 
-describe("mailbox workflow", () => {
-  it("reports malformed JSON and unknown API routes as request errors", async () => {
-    const malformed = await app.inject({
-      method: "POST", url: "/api/scopes/project/mail",
-      headers: { "content-type": "application/json" }, payload: '{"body":',
-    });
-    expect(malformed.statusCode).toBe(400);
-    expect(malformed.json().error.code).toBe("invalid_request");
-    const missing = await app.inject("/api/missing");
-    expect(missing.statusCode).toBe(404);
-    expect(missing.json().error.code).toBe("not_found");
-  });
-
-  it("registers immediately in a user-created flat scope with short, reusable addresses", async () => {
-    const coder = await register("project", "coder");
-    const reviewer = await register("project", "reviewer");
+describe("mailbox identity and workflow", () => {
+  it("registers short addresses with private tokens and exposes only directory metadata", async () => {
+    const coder = await register("coder");
+    const reviewer = await register("reviewer");
     expect([coder.id, reviewer.id]).toEqual([2, 3]);
-    const directory = (await app.inject("/api/scopes/project/mailboxes")).json<{ items: Mailbox[] }>();
-    expect(directory.items.map(({ id, name }) => ({ id, name }))).toEqual([
-      { id: 1, name: "user" }, { id: 2, name: "coder" }, { id: 3, name: "reviewer" },
+    expect(coder.token).not.toBe(reviewer.token);
+    expect(coder.token.length).toBeGreaterThanOrEqual(24);
+    const directory = await get(`${root}/mailboxes`);
+    expect(directory.json().items).toEqual([
+      expect.objectContaining({ id: 1, name: "user" }),
+      expect.objectContaining({ id: 2, name: "coder", description: "Role of coder" }),
+      expect.objectContaining({ id: 3, name: "reviewer" }),
     ]);
-    expect(directory.items[1].description).toBe("Role of coder");
-    const duplicate = await post("/api/scopes/project/mailboxes", { name: "coder" });
+    for (const box of directory.json().items) {
+      expect(Object.keys(box).sort()).toEqual(["created_at", "description", "id", "name", "scope"]);
+    }
+    expect(directory.body).not.toContain(coder.token);
+    const own = (await get(`${root}/me`, coder.token)).json<Mailbox>();
+    expect(own).toMatchObject({ id: 2, name: "coder", unread_count: 0 });
+    expect(Object.keys(own)).not.toContain("token_hash");
+    const duplicate = await post(`${root}/mailboxes`, { name: "coder" });
     expect(duplicate.statusCode).toBe(409);
     expect(duplicate.json().error.message).toContain("ID 2");
+    expect(duplicate.body).not.toContain(coder.token);
     expect((await post("/api/scopes/unknown/mailboxes", { name: "coder" })).statusCode).toBe(404);
-    expect((await post("/api/scopes", { name: "nested/scope" })).statusCode).toBe(400);
-    expect((await post("/api/scopes", { name: "other" })).statusCode).toBe(201);
-    expect((await register("other", "coder")).id).toBe(2);
-    expect((await post("/api/scopes", { name: "project" })).statusCode).toBe(409);
-    const instructions = await app.inject("/api/scopes/project/instructions");
-    expect(instructions.statusCode).toBe(200);
-    expect(instructions.body).toContain(`${baseUrl}/api/scopes/project/mailboxes`);
-    expect(instructions.body).toContain("Reading or listing DOES NOT mark mail read");
+    expect((await post("/api/admin/scopes", { name: "nested/scope" }, adminToken)).statusCode).toBe(400);
+    await createScope("other");
+    expect((await register("coder", "other")).id).toBe(2);
+    expect((await get("/api/scopes/other/me", coder.token)).statusCode).toBe(401);
+    const instructions = await get(`${root}/instructions`);
+    expect(instructions.body).toContain(`${baseUrl}${root}/mailboxes`);
+    expect(instructions.body).toContain("Authorization: Bearer $MAIL_TOKEN");
+    expect(instructions.body).toContain("Do not supply a from field");
   });
 
-  it("delivers to named or numbered peers and keeps read state per recipient", async () => {
-    await register("project", "coder");
-    await register("project", "reviewer");
-    const mail = await send({ from: 2, to: ["reviewer", 3, "USER"], subject: "Review", body: "  Details\n<not-html>  " });
+  it("infers sender identity and blocks impersonation and management bypasses", async () => {
+    const coder = await register("coder");
+    const reviewer = await register("reviewer");
+    const body = { to: ["reviewer"], body: "Work" };
+    expect((await post(`${root}/mail`, body)).statusCode).toBe(401);
+    expect((await post(`${root}/mail`, body, "wrong-token")).statusCode).toBe(401);
+    expect((await post(`${root}/mail`, { ...body, from: "user" }, coder.token)).statusCode).toBe(400);
+    expect((await send(coder, body)).from).toEqual({ id: coder.id, name: "coder" });
+    const userMail = await sendAsUser({ to: [reviewer.id], body: "User instruction" });
+    expect(userMail.from).toEqual({ id: 1, name: "user" });
+    expect((await post(`${adminRoot}/mail`, { ...body, from: coder.id }, adminToken)).statusCode).toBe(400);
+    for (const token of [undefined, coder.token]) {
+      expect((await get("/api/admin/scopes", token)).statusCode).toBe(401);
+      expect((await post("/api/admin/scopes", { name: "hijacked" }, token)).statusCode).toBe(401);
+      expect((await get(`${adminRoot}/mailboxes/reviewer/inbox`, token)).statusCode).toBe(401);
+      expect((await post(`${adminRoot}/mailboxes/reviewer/token`, {}, token)).statusCode).toBe(401);
+    }
+    expect((await get(`${root}/mail`, coder.token)).statusCode).toBe(404);
+    expect((await post(`${root}/mailboxes`, { name: "user" })).statusCode).toBe(409);
+    expect((await post(`${adminRoot}/mailboxes/user/token`, {}, adminToken)).statusCode).toBe(400);
+  });
+
+  it("delivers to multiple peers and isolates inbox, sent and read access", async () => {
+    const coder = await register("coder");
+    const reviewer = await register("reviewer");
+    const observer = await register("observer");
+    const mail = await send(coder, { to: ["reviewer", reviewer.id, "USER"], subject: "Review", body: "  Details\n<not-html>  " });
     expect(mail.to).toEqual([{ id: 1, name: "user" }, { id: 3, name: "reviewer" }]);
-    expect(mail.from).toEqual({ id: 2, name: "coder" });
     expect(mail.body).toBe("  Details\n<not-html>  ");
-    expect((await inbox("reviewer", "?unread=true")).items).toEqual([{ ...mail, read_at: null }]);
-    expect((await inbox("3", "?unread=true")).items).toHaveLength(1);
-    expect((await inbox("coder")).items).toHaveLength(0);
-    const sent = (await app.inject("/api/scopes/project/mailboxes/coder/sent")).json<MailPage>();
-    expect(sent.items).toEqual([mail]);
-    expect((await post("/api/scopes/project/mailboxes/reviewer/read", { mail_ids: [mail.id] })).json()).toEqual({ marked: 1 });
-    expect((await inbox("reviewer", "?unread=true")).items).toHaveLength(0);
-    expect((await inbox("reviewer")).items[0].read_at).toEqual(expect.any(String));
-    expect((await inbox("user", "?unread=true")).items).toHaveLength(1);
-    expect((await post("/api/scopes/project/mailboxes/reviewer/read", { mail_ids: [mail.id] })).json()).toEqual({ marked: 0 });
-    const mailboxes = (await app.inject("/api/scopes/project/mailboxes")).json<{ items: Mailbox[] }>().items;
-    expect(mailboxes.map((box) => box.unread_count)).toEqual([1, 0, 0]);
+    expect((await inbox(reviewer, "?unread=true")).items).toEqual([{ ...mail, read_at: null }]);
+    expect((await inbox(reviewer, "?unread=true")).items).toHaveLength(1);
+    for (const suffix of ["inbox", "sent"]) {
+      expect((await get(`${root}/mailboxes/reviewer/${suffix}`, coder.token)).statusCode).toBe(403);
+    }
+    expect((await post(`${root}/mailboxes/reviewer/read`, { mail_ids: [mail.id] }, coder.token)).statusCode).toBe(403);
+    expect((await get(`${root}/mail/${mail.id}`, observer.token)).statusCode).toBe(403);
+    expect((await get(`${root}/mail/${mail.id}`, coder.token)).json().body).toBe(mail.body);
+    expect((await get(`${root}/mail/${mail.id}`, reviewer.token)).json().body).toBe(mail.body);
+    expect((await get(`${root}/mailboxes/coder/sent`, coder.token)).json<MailPage>().items).toEqual([mail]);
+    expect((await post(`${root}/mailboxes/reviewer/read`, { mail_ids: [mail.id] }, reviewer.token)).json()).toEqual({ marked: 1 });
+    expect((await inbox(reviewer, "?unread=true")).items).toHaveLength(0);
+    expect((await inbox(reviewer)).items[0].read_at).toEqual(expect.any(String));
+    expect((await get(`${adminRoot}/mailboxes/user/inbox?unread=true`, adminToken)).json<MailPage>().items).toHaveLength(1);
+    expect((await post(`${root}/mailboxes/reviewer/read`, { mail_ids: [mail.id] }, reviewer.token)).json()).toEqual({ marked: 0 });
   });
 
-  it("keeps scopes separate, supports replies, and rejects partial delivery or read batches", async () => {
-    await register("project", "coder");
-    await register("project", "reviewer");
-    await post("/api/scopes", { name: "other" });
-    await register("other", "coder");
-    const original = await send({ from: "coder", to: ["reviewer"], body: "Please check" });
-    const reply = await send({ from: "reviewer", to: [2], body: "Checked", reply_to: original.id });
+  it("limits reply references to accessible mail and rejects partial sends or read batches", async () => {
+    const coder = await register("coder");
+    const reviewer = await register("reviewer");
+    const observer = await register("observer");
+    const original = await send(coder, { to: [reviewer.id], body: "Please check" });
+    expect((await post(`${root}/mail`, { to: [coder.id], body: "Not my conversation", reply_to: original.id }, observer.token)).statusCode).toBe(403);
+    const reply = await send(reviewer, { to: [coder.id], body: "Checked", reply_to: original.id });
     expect(reply.reply_to).toBe(original.id);
-    expect((await inbox("coder")).items.map((mail) => mail.id)).toEqual([reply.id]);
-    expect((await app.inject(`/api/scopes/other/mail/${original.id}`)).statusCode).toBe(404);
-    expect((await app.inject("/api/scopes/other/mailboxes/coder/inbox")).json<MailPage>().items).toEqual([]);
-    const crossScopeReply = await post("/api/scopes/other/mail", { from: "coder", to: ["user"], body: "Wrong scope", reply_to: original.id });
-    expect(crossScopeReply.statusCode).toBe(404);
-    const invalidRecipient = await post("/api/scopes/project/mail", { from: "coder", to: ["reviewer", "missing"], body: "Should not deliver" });
-    expect(invalidRecipient.statusCode).toBe(404);
-    expect((await inbox("reviewer")).items.map((mail) => mail.id)).toEqual([original.id]);
-    const invalidBatch = await post("/api/scopes/project/mailboxes/reviewer/read", { mail_ids: [original.id, reply.id] });
-    expect(invalidBatch.statusCode).toBe(404);
-    expect((await inbox("reviewer", "?unread=true")).items).toHaveLength(1);
-    expect((await post("/api/scopes/project/mail", { from: "coder", to: [], body: "No recipients" })).statusCode).toBe(400);
-    expect((await post("/api/scopes/project/mail", { from: "coder", to: ["user"], body: " \n " })).statusCode).toBe(400);
+    // A new recipient may read a reply, but that doesn't grant access to its parent.
+    const forwardedReply = await send(reviewer, { to: [observer.id], body: "FYI", reply_to: original.id });
+    expect((await get(`${root}/mail/${forwardedReply.id}`, observer.token)).statusCode).toBe(200);
+    expect((await get(`${root}/mail/${original.id}`, observer.token)).statusCode).toBe(403);
+    await createScope("other");
+    const other = await register("coder", "other");
+    expect((await post("/api/scopes/other/mail", { to: [1], body: "Wrong scope", reply_to: original.id }, other.token)).statusCode).toBe(404);
+    expect((await post(`${root}/mail`, { to: [reviewer.id, "missing"], body: "Should not deliver" }, coder.token)).statusCode).toBe(404);
+    expect((await inbox(reviewer)).items.map((mail) => mail.id)).toEqual([original.id]);
+    expect((await post(`${root}/mailboxes/reviewer/read`, { mail_ids: [original.id, reply.id] }, reviewer.token)).statusCode).toBe(404);
+    expect((await inbox(reviewer, "?unread=true")).items).toHaveLength(1);
+    expect((await post(`${root}/mail`, { to: [], body: "No recipients" }, coder.token)).statusCode).toBe(400);
+    expect((await post(`${root}/mail`, { to: [1], body: " \n " }, coder.token)).statusCode).toBe(400);
   });
 
-  it("paginates inbox polling and recent-history browsing without losing unread mail", async () => {
-    await register("project", "coder");
+  it("paginates authenticated inbox polling and recent history", async () => {
+    const coder = await register("coder");
     const ids: number[] = [];
-    for (let n = 0; n < 5; n++) ids.push((await send({ from: "user", to: ["coder"], body: `Task ${n}` })).id);
-    const first = await inbox("coder", "?unread=true&limit=2");
+    for (let n = 0; n < 5; n++) ids.push((await sendAsUser({ to: [coder.id], body: `Task ${n}` })).id);
+    const first = await inbox(coder, "?unread=true&limit=2");
     expect(first.items.map((mail) => mail.id)).toEqual(ids.slice(0, 2));
     expect(first.has_more).toBe(true);
-    expect(first.next_cursor).toBe(ids[1]);
-    const second = await inbox("coder", `?unread=true&limit=2&after=${first.next_cursor}`);
+    const second = await inbox(coder, `?unread=true&limit=2&after=${first.next_cursor}`);
     expect(second.items.map((mail) => mail.id)).toEqual(ids.slice(2, 4));
-    await post("/api/scopes/project/mailboxes/coder/read", { mail_ids: ids.slice(0, 4) });
-    const unread = await inbox("coder", "?unread=true");
-    expect(unread.items.map((mail) => mail.id)).toEqual([ids[4]]);
-    expect(unread.has_more).toBe(false);
-    const newest = await inbox("coder", "?order=desc&limit=2");
+    await post(`${root}/mailboxes/coder/read`, { mail_ids: ids.slice(0, 4) }, coder.token);
+    expect((await inbox(coder, "?unread=true")).items.map((mail) => mail.id)).toEqual([ids[4]]);
+    const newest = await inbox(coder, "?order=desc&limit=2");
     expect(newest.items.map((mail) => mail.id)).toEqual([ids[4], ids[3]]);
-    const older = await inbox("coder", `?order=desc&limit=2&before=${newest.next_cursor}`);
-    expect(older.items.map((mail) => mail.id)).toEqual([ids[2], ids[1]]);
-    expect((await inbox("coder", `?after=${ids[4]}`))).toEqual({ items: [], next_cursor: null, has_more: false });
+    expect((await inbox(coder, `?order=desc&limit=2&before=${newest.next_cursor}`)).items.map((mail) => mail.id)).toEqual([ids[2], ids[1]]);
+    expect(await inbox(coder, `?after=${ids[4]}`)).toEqual({ items: [], next_cursor: null, has_more: false });
   });
 
-  it("preserves addresses, replies and recipient read state across restarts", async () => {
-    const directory = mkdtempSync(path.join(tmpdir(), "agent-mail-test-"));
+  it("resets a lost token without changing mailbox identity or mail", async () => {
+    const coder = await register("coder");
+    const mail = await sendAsUser({ to: [coder.id], body: "Keep this" });
+    const reset = await post(`${adminRoot}/mailboxes/coder/token`, {}, adminToken);
+    expect(reset.statusCode).toBe(200);
+    const replacement = { ...coder, token: reset.json<{ token: string }>().token };
+    expect(replacement.token).not.toBe(coder.token);
+    expect((await get(`${root}/me`, coder.token)).statusCode).toBe(401);
+    expect((await get(`${root}/me`, replacement.token)).json()).toMatchObject({ id: coder.id, name: coder.name });
+    expect((await inbox(replacement)).items.map((item) => item.id)).toEqual([mail.id]);
+    const directory = await get(`${adminRoot}/mailboxes`, adminToken);
+    expect(directory.body).not.toContain(replacement.token);
+    expect(directory.body).not.toContain("token_hash");
+  });
+
+  it("reports malformed JSON and unknown API routes as request errors", async () => {
+    const malformed = await app.inject({ method: "POST", url: `${root}/mail`, headers: { "content-type": "application/json" }, payload: '{"body":' });
+    expect(malformed.statusCode).toBe(400);
+    expect(malformed.json().error.code).toBe("invalid_request");
+    expect((await get("/api/missing")).statusCode).toBe(404);
+  });
+
+  it("upgrades existing mail without losing IDs and preserves credentials across restarts", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "agent-mail-identity-"));
     const filename = path.join(directory, "mail.sqlite");
+    copyFileSync(path.join(migrations, "001_mailboxes.sql"), path.join(directory, "001_mailboxes.sql"));
     await app.close();
     database.close();
     try {
+      database = openDatabase(filename, directory);
+      database.exec(`
+        INSERT INTO scopes VALUES ('project', 'Existing scope', '2026-01-01T00:00:00Z');
+        INSERT INTO mailboxes VALUES ('project', 1, 'user', '', '2026-01-01T00:00:00Z');
+        INSERT INTO mailboxes VALUES ('project', 2, 'coder', 'Existing agent', '2026-01-01T00:00:00Z');
+        INSERT INTO mail VALUES (7, 'project', 1, 'Existing task', 'Keep the history', NULL, '2026-01-01T00:00:00Z');
+        INSERT INTO deliveries VALUES ('project', 7, 2, NULL);
+      `);
+      database.close();
       database = openDatabase(filename, migrations);
-      app = await createApp({ database, publicBaseUrl: baseUrl });
-      await post("/api/scopes", { name: "project" });
-      await register("project", "coder");
-      const original = await send({ from: "user", to: [2], body: "Work" });
-      const reply = await send({ from: "coder", to: [1], body: "Done", reply_to: original.id });
-      await post("/api/scopes/project/mailboxes/coder/read", { mail_ids: [original.id] });
+      expect(loadAdminToken(database, adminToken)).toBe(adminToken);
+      app = await createApp({ database, publicBaseUrl: baseUrl, adminToken });
+      expect((await get(`${adminRoot}/mailboxes/coder/inbox`, adminToken)).json<MailPage>().items[0]).toMatchObject({ id: 7, body: "Keep the history" });
+      const reset = await post(`${adminRoot}/mailboxes/coder/token`, {}, adminToken);
+      const coder = { ...(await get(`${adminRoot}/mailboxes`, adminToken)).json<{ items: Mailbox[] }>().items[1]!, token: reset.json().token };
+      const reply = await send(coder, { to: [1], body: "Done", reply_to: 7 });
+      await post(`${root}/mailboxes/coder/read`, { mail_ids: [7] }, coder.token);
+      const reviewer = await register("reviewer");
+      expect(reviewer.id).toBe(3);
       await app.close();
       database.close();
       database = openDatabase(filename, migrations);
-      app = await createApp({ database, publicBaseUrl: baseUrl });
-      expect((await inbox("coder")).items[0].read_at).toEqual(expect.any(String));
-      expect((await inbox("user", "?unread=true")).items[0]).toMatchObject({ id: reply.id, reply_to: original.id, body: "Done" });
-      expect((await register("project", "reviewer")).id).toBe(3);
-      expect((await send({ from: 3, to: [1], body: "Next" })).id).toBeGreaterThan(reply.id);
+      const persistedAdmin = loadAdminToken(database);
+      expect(persistedAdmin).toBe(adminToken);
+      app = await createApp({ database, publicBaseUrl: baseUrl, adminToken: persistedAdmin });
+      expect((await inbox(coder)).items[0]).toMatchObject({ id: 7, read_at: expect.any(String) });
+      expect((await get(`${root}/me`, reviewer.token)).json()).toMatchObject({ id: 3, name: "reviewer" });
+      expect((await get(`${adminRoot}/mailboxes/user/inbox`, persistedAdmin)).json<MailPage>().items[0]).toMatchObject({ id: reply.id, reply_to: 7, body: "Done" });
     } finally {
       await app.close();
       database.close();
       rmSync(directory, { recursive: true, force: true });
       database = openDatabase(":memory:", migrations);
-      app = await createApp({ database, publicBaseUrl: baseUrl });
+      app = await createApp({ database, publicBaseUrl: baseUrl, adminToken });
     }
   });
 });

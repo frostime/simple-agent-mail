@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { useParams } from "react-router-dom";
-import type { Mail, MailboxRef } from "../../../contracts/index";
+import type { Mail } from "../../../contracts/index";
 import { ErrorNotice } from "../../components/error-notice";
 import { api } from "../../lib/api";
 import { Composer, type ReplyRequest } from "./composer";
 import { MailboxPanel } from "./mailbox-panel";
+import { MailboxToken, type TokenDisclosure } from "./mailbox-token";
 
 export function ScopePage() {
   const { scopeName = "" } = useParams();
@@ -32,6 +33,7 @@ function ScopeWorkspace({ scope }: { scope: string }) {
   const [description, setDescription] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
   const [reply, setReply] = useState<ReplyRequest | null>(null);
+  const [disclosure, setDisclosure] = useState<TokenDisclosure | null>(null);
   const currentMailbox = directory.data?.items.find((item) => item.id === mailbox);
 
   function refreshScope() {
@@ -41,10 +43,20 @@ function ScopeWorkspace({ scope }: { scope: string }) {
 
   const register = useMutation({
     mutationFn: () => api.register(scope, { name: name.trim(), description }),
-    onSuccess: () => {
+    gcTime: 0,
+    onSuccess: (registered) => {
+      setDisclosure({ name: registered.name, token: registered.token, reset: false });
       setName("");
       setDescription("");
       refreshScope();
+    },
+  });
+
+  const resetToken = useMutation({
+    mutationFn: (target: { id: number; name: string }) => api.resetToken(scope, target.id),
+    gcTime: 0,
+    onSuccess: (result, target) => {
+      setDisclosure({ name: target.name, token: result.token, reset: true });
     },
   });
 
@@ -62,12 +74,17 @@ function ScopeWorkspace({ scope }: { scope: string }) {
     }
   }
 
-  function startReply(message: Mail, recipients: MailboxRef[]) {
-    if (!currentMailbox) return;
+  function dismissToken() {
+    setDisclosure(null);
+    register.reset();
+    resetToken.reset();
+  }
+
+  function startReply(message: Mail) {
+    const recipients = message.from.id === 1 ? message.to : [message.from];
     setReply({
       mailId: message.id,
-      from: currentMailbox.name,
-      to: recipients.map((recipient) => recipient.name),
+      to: [...new Set(recipients.map((recipient) => recipient.name))],
       subject: message.subject,
     });
   }
@@ -151,6 +168,22 @@ function ScopeWorkspace({ scope }: { scope: string }) {
           </form>
         </section>
         <section className="mailbox-content">
+          {disclosure && (
+            <MailboxToken
+              key={disclosure.token}
+              disclosure={disclosure}
+              onDismiss={dismissToken}
+            />
+          )}
+          {currentMailbox && currentMailbox.id !== 1 && (
+            <div className="token-reset">
+              <button disabled={resetToken.isPending} onClick={() => resetToken.mutate(currentMailbox)}>
+                {resetToken.isPending ? "Resetting…" : "Reset mailbox token"}
+              </button>
+              <small>For {currentMailbox.name}. Use for a lost token; the old token becomes invalid.</small>
+              <ErrorNotice error={resetToken.error} />
+            </div>
+          )}
           {currentMailbox && (
             <MailboxPanel key={mailbox} scope={scope} mailbox={currentMailbox} onReply={startReply} />
           )}

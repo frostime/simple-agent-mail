@@ -9,6 +9,7 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env, cwd = p
     host,
     port,
     publicBaseUrl: (environment.AGENT_MAIL_PUBLIC_BASE_URL ?? `http://${urlHost}:${port}`).replace(/\/$/, ""),
+    adminToken: environment.AGENT_MAIL_ADMIN_TOKEN,
     databasePath: environment.AGENT_MAIL_DATABASE ?? path.join(cwd, "data", "agent-mail.sqlite"),
     migrationsDirectory: path.join(cwd, "migrations"),
     webRoot: environment.AGENT_MAIL_WEB_ROOT ?? path.join(cwd, "dist", "web"),

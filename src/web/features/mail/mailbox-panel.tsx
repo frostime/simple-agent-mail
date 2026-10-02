@@ -1,6 +1,6 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import type { Mail, Mailbox, MailboxRef } from "../../../contracts/index";
+import type { Mail, Mailbox } from "../../../contracts/index";
 import { ErrorNotice } from "../../components/error-notice";
 import { api } from "../../lib/api";
 import { addressLabel, MailContent, timestamp } from "./mail-content";
@@ -9,7 +9,7 @@ type View = "inbox" | "unread" | "sent";
 interface MailboxPanelProps {
   scope: string;
   mailbox: Mailbox;
-  onReply: (message: Mail, recipients: MailboxRef[]) => void;
+  onReply: (message: Mail) => void;
 }
 
 export function MailboxPanel({ scope, mailbox, onReply }: MailboxPanelProps) {
@@ -47,7 +47,7 @@ export function MailboxPanel({ scope, mailbox, onReply }: MailboxPanelProps) {
   }
 
   function replyToMail(message: Mail) {
-    onReply(message, view === "sent" ? message.to : [message.from]);
+    onReply(message);
   }
 
   return (

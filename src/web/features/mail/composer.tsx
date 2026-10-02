@@ -6,7 +6,6 @@ import { api } from "../../lib/api";
 
 export interface ReplyRequest {
   mailId: number;
-  from: string;
   to: string[];
   subject: string;
 }
@@ -20,14 +19,13 @@ interface ComposerProps {
 
 export function Composer({ scope, directory, reply, clearReply }: ComposerProps) {
   const client = useQueryClient();
-  const [draft, setDraft] = useState({ from: "user", to: "", subject: "", body: "" });
+  const [draft, setDraft] = useState({ to: "", subject: "", body: "" });
   const [sentNotice, setSentNotice] = useState("");
 
   useEffect(() => {
     if (!reply) return;
     setDraft((current) => ({
       ...current,
-      from: reply.from,
       to: reply.to.join(", "),
       subject: reply.subject && !/^re:/i.test(reply.subject) ? `Re: ${reply.subject}` : reply.subject,
     }));
@@ -55,7 +53,6 @@ export function Composer({ scope, directory, reply, clearReply }: ComposerProps)
     setSentNotice("");
     const parseAddress = (value: string): Address => /^\d+$/.test(value) ? Number(value) : value;
     send.mutate({
-      from: parseAddress(draft.from.trim()),
       to: draft.to.split(/[\s,;]+/).filter(Boolean).map(parseAddress),
       subject: draft.subject,
       body: draft.body,
@@ -75,12 +72,7 @@ export function Composer({ scope, directory, reply, clearReply }: ComposerProps)
       <div className="compose-addresses">
         <label>
           From
-          <input
-            required
-            list="mailbox-names"
-            value={draft.from}
-            onChange={(event) => updateDraft("from", event.target.value)}
-          />
+          <input readOnly value="user · #1" />
         </label>
         <label>
           To

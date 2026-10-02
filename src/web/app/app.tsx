@@ -1,11 +1,36 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, NavLink, Route, Routes, useNavigate } from "react-router-dom";
 import { ErrorNotice } from "../components/error-notice";
 import { ScopePage } from "../features/mail/scope-page";
-import { api } from "../lib/api";
+import { adminTokenKey, api, unauthorizedEvent } from "../lib/api";
+import { AdminSignIn } from "./admin-sign-in";
 
 export function App() {
+  const client = useQueryClient();
+  const [signedIn, setSignedIn] = useState(() => Boolean(localStorage.getItem(adminTokenKey)));
+
+  function logOut() {
+    localStorage.removeItem(adminTokenKey);
+    client.clear();
+    setSignedIn(false);
+  }
+
+  useEffect(() => {
+    function discardInvalidCredential() {
+      client.clear();
+      setSignedIn(false);
+    }
+    window.addEventListener(unauthorizedEvent, discardInvalidCredential);
+    return () => window.removeEventListener(unauthorizedEvent, discardInvalidCredential);
+  }, [client]);
+
+  return signedIn
+    ? <MailboxApp onLogOut={logOut} />
+    : <AdminSignIn onSignedIn={() => setSignedIn(true)} />;
+}
+
+function MailboxApp({ onLogOut }: { onLogOut: () => void }) {
   const scopes = useQuery({ queryKey: ["scopes"], queryFn: api.scopes });
   const info = useQuery({ queryKey: ["info"], queryFn: api.info });
   const client = useQueryClient();
@@ -78,6 +103,7 @@ export function App() {
           <ErrorNotice error={info.error} />
           {info.data && <small>Agent API: {info.data.public_base_url}</small>}
         </div>
+        <button className="logout" onClick={onLogOut}>Log out</button>
       </aside>
       <main>
         <Routes>

@@ -1,7 +1,8 @@
 import type {
-  Address, CreateScope, Mail, Mailbox, MailboxRef, MailPage, MailQuery,
-  RegisterMailbox, Scope, SendMail,
+  Address, CreateScope, DirectoryMailbox, Mail, Mailbox, MailboxRef, MailPage, MailQuery,
+  RegisteredMailbox, RegisterMailbox, Scope, SendMail,
 } from "../contracts/index.js";
+import { hashToken, newToken } from "./auth.js";
 import { ApiError } from "./core.js";
 import type { SqliteDatabase } from "./storage/sqlite/database.js";
 
@@ -23,7 +24,7 @@ const scopeSelect = `
     (SELECT COUNT(*) FROM deliveries d WHERE d.scope = s.name AND d.read_at IS NULL) AS unread_count
   FROM scopes s`;
 const mailboxSelect = `
-  SELECT b.*,
+  SELECT b.scope, b.id, b.name, b.description, b.created_at,
     (SELECT COUNT(*) FROM deliveries d
      WHERE d.scope = b.scope AND d.mailbox_id = b.id AND d.read_at IS NULL) AS unread_count
   FROM mailboxes b`;
@@ -50,7 +51,8 @@ export class MailStore {
       }
       this.database.prepare("INSERT INTO scopes(name, description, created_at) VALUES (?, ?, ?)")
         .run(body.name, body.description ?? "", new Date().toISOString());
-      this.registerMailbox(body.name, { name: "user", description: "Messages from the user" });
+      this.database.prepare("INSERT INTO mailboxes(scope, id, name, description, created_at) VALUES (?, 1, 'user', 'Messages from the user', ?)")
+        .run(body.name, new Date().toISOString());
       return this.getScope(body.name);
     })();
   }
@@ -69,27 +71,51 @@ export class MailStore {
     return mailbox;
   }
 
-  registerMailbox(scope: string, body: RegisterMailbox): Mailbox {
+  listAddresses(scope: string): DirectoryMailbox[] {
+    const actualScope = this.getScope(scope).name;
+    return this.database.prepare("SELECT scope, id, name, description, created_at FROM mailboxes WHERE scope = ? ORDER BY id")
+      .all(actualScope) as DirectoryMailbox[];
+  }
+
+  authenticateMailbox(scope: string, token: string): Mailbox {
+    const actualScope = this.getScope(scope).name;
+    const mailbox = this.database.prepare(mailboxSelect + " WHERE b.scope = ? AND b.token_hash = ?")
+      .get(actualScope, hashToken(token)) as Mailbox | undefined;
+    if (!mailbox) throw new ApiError(401, "invalid_mailbox_token", "The mailbox token is invalid for this scope.");
+    return mailbox;
+  }
+
+  resetMailboxToken(scope: string, address: Address): string {
+    const mailbox = this.getMailbox(scope, address);
+    if (mailbox.id === 1) throw new ApiError(400, "user_mailbox", "The user mailbox is managed through the WebGUI, not an agent token.");
+    const token = newToken();
+    this.database.prepare("UPDATE mailboxes SET token_hash = ? WHERE scope = ? AND id = ?")
+      .run(hashToken(token), mailbox.scope, mailbox.id);
+    return token;
+  }
+
+  registerMailbox(scope: string, body: RegisterMailbox): RegisteredMailbox {
     const actualScope = this.getScope(scope).name;
     return this.database.transaction(() => {
       const existing = this.database.prepare("SELECT id FROM mailboxes WHERE scope = ? AND name = ?")
         .get(actualScope, body.name) as { id: number } | undefined;
       if (existing) {
-        throw new ApiError(409, "mailbox_exists", `Mailbox '${body.name}' already exists with ID ${existing.id}. Choose another name, or reuse that ID if it is yours.`);
+        throw new ApiError(409, "mailbox_exists", `Mailbox '${body.name}' already exists with ID ${existing.id}. Resume with your saved token, choose another name, or ask the user to reset your token.`);
       }
       const { id } = this.database.prepare("SELECT COALESCE(MAX(id), 0) + 1 AS id FROM mailboxes WHERE scope = ?")
         .get(actualScope) as { id: number };
-      this.database.prepare("INSERT INTO mailboxes(scope, id, name, description, created_at) VALUES (?, ?, ?, ?, ?)")
-        .run(actualScope, id, body.name, body.description ?? "", new Date().toISOString());
-      return this.getMailbox(actualScope, id);
+      const token = newToken();
+      this.database.prepare("INSERT INTO mailboxes(scope, id, name, description, created_at, token_hash) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(actualScope, id, body.name, body.description ?? "", new Date().toISOString(), hashToken(token));
+      return { ...this.getMailbox(actualScope, id), token };
     })();
   }
 
-  sendMail(scope: string, body: SendMail): Mail {
+  sendMail(scope: string, senderId: number, body: SendMail): Mail {
     const actualScope = this.getScope(scope).name;
     if (!body.body.trim()) throw new ApiError(400, "empty_body", "Mail body must not be blank.");
     return this.database.transaction(() => {
-      const sender = this.getMailbox(actualScope, body.from);
+      const sender = this.getMailbox(actualScope, senderId);
       const recipients = new Map(body.to.map((address) => {
         const mailbox = this.getMailbox(actualScope, address);
         return [mailbox.id, mailbox] as const;
@@ -105,11 +131,16 @@ export class MailStore {
     })();
   }
 
-  getMail(scope: string, id: number): Mail {
+  getMail(scope: string, id: number, viewerId?: number): Mail {
     const actualScope = this.getScope(scope).name;
     const row = this.database.prepare(`SELECT m.*, sender.name AS sender_name ${mailFrom} WHERE m.scope = ? AND m.id = ?`)
       .get(actualScope, id) as MailRow | undefined;
     if (!row) throw new ApiError(404, "mail_not_found", `Mail ${id} does not exist in '${actualScope}'.`);
+    if (viewerId !== undefined && row.sender_id !== viewerId) {
+      const delivery = this.database.prepare("SELECT 1 FROM deliveries WHERE scope = ? AND mail_id = ? AND mailbox_id = ?")
+        .get(actualScope, id, viewerId);
+      if (!delivery) throw new ApiError(403, "mail_forbidden", "You can only inspect mail you sent or received.");
+    }
     return this.toMail({ ...row, read_at: null });
   }
 
