@@ -216,7 +216,7 @@ describe("Agent Room lifecycle", () => {
 
     const afterTail = await admin.inject({
       method: "GET",
-      url: `/admin/api/v1/rooms/${roomId}/messages?after=${encodeURIComponent(tail.json().next_cursor)}`,
+      url: `/admin/api/v1/rooms/${roomId}/messages?after=${tail.json().next_seq}`,
       headers: adminHeaders,
     });
     expect(afterTail.json().messages).toEqual([]);
@@ -287,10 +287,9 @@ describe("Agent Room lifecycle", () => {
     expect(rooms.json().items).toContainEqual(
       expect.objectContaining({ id: roomId, last_seq: 2, retained_message_count: 1 }),
     );
-    const zeroCursor = Buffer.from(JSON.stringify([roomId, 0]), "utf8").toString("base64url");
     const gap = await agent.inject({
       method: "GET",
-      url: `/api/v1/rooms/${roomId}/messages?after=c1.${zeroCursor}`,
+      url: `/api/v1/rooms/${roomId}/messages?after=0`,
       headers: authorization,
     });
     expect(gap.statusCode).toBe(410);

@@ -1,5 +1,5 @@
 import type { CreateRoomBody, SendMessageBody } from "../../contracts/index.js";
-import { ApiError, decodeCursor, encodeCursor, newId, nowIso } from "../core.js";
+import { ApiError, newId, nowIso } from "../core.js";
 import type { CredentialRecord } from "../credentials/credentials.js";
 import type { SqliteDatabase } from "../storage/sqlite/database.js";
 
@@ -119,21 +119,22 @@ export function listMessages(
   database: SqliteDatabase,
   credential: CredentialRecord | null,
   roomId: string,
-  after: string | undefined,
+  after: number | undefined,
   requestedLimit: number | undefined,
 ) {
   const room = getRoom(database, roomId);
   const visibilityFloor = credential ? getMembership(database, credential).visible_after_seq : 0;
-  const cursorSequence = after ? decodeCursor(after, roomId) : Math.max(visibilityFloor, room.earliest_retained_seq - 1);
+  const floorSequence = Math.max(visibilityFloor, room.earliest_retained_seq - 1);
+  const cursorSequence = after ?? floorSequence;
 
-  if (after && cursorSequence < room.earliest_retained_seq - 1 && cursorSequence >= visibilityFloor) {
-    throw new ApiError(410, "cursor_expired", "Messages before the recovery cursor are no longer retained.", {
+  if (after !== undefined && cursorSequence < room.earliest_retained_seq - 1 && cursorSequence >= visibilityFloor) {
+    throw new ApiError(410, "cursor_expired", "Messages before the recovery point are no longer retained.", {
       history_gap: true,
-      recovery_cursor: encodeCursor(roomId, Math.max(visibilityFloor, room.earliest_retained_seq - 1)),
+      recovery_seq: floorSequence,
     });
   }
 
-  const effectiveAfter = Math.max(cursorSequence, visibilityFloor, room.earliest_retained_seq - 1);
+  const effectiveAfter = Math.max(cursorSequence, floorSequence);
   const limit = Math.min(Math.max(requestedLimit ?? 50, 1), 100);
   const rows = database.prepare(
     messageSelect + " WHERE m.room_id = ? AND m.room_seq > ? ORDER BY m.room_seq LIMIT ?",
@@ -141,7 +142,7 @@ export function listMessages(
   const hasMore = rows.length > limit;
   const page = hasMore ? rows.slice(0, limit) : rows;
   const nextSequence = page.at(-1)?.room_seq ?? effectiveAfter;
-  return { messages: page.map(toMessage), next_cursor: encodeCursor(roomId, nextSequence), has_more: hasMore };
+  return { messages: page.map(toMessage), next_seq: nextSequence, has_more: hasMore };
 }
 
 export function listAdminTailMessages(database: SqliteDatabase, roomId: string, requestedLimit: number | undefined) {
@@ -153,7 +154,7 @@ export function listAdminTailMessages(database: SqliteDatabase, roomId: string, 
   const hasMore = newestFirst.length > limit;
   const page = (hasMore ? newestFirst.slice(0, limit) : newestFirst).reverse();
   const newestSequence = page.at(-1)?.room_seq ?? room.last_seq;
-  return { messages: page.map(toMessage), next_cursor: encodeCursor(roomId, newestSequence), has_more: hasMore };
+  return { messages: page.map(toMessage), next_seq: newestSequence, has_more: hasMore };
 }
 
 export function sendMessage(

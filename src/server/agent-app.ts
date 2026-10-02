@@ -45,7 +45,7 @@ export async function createAgentApp(options: AgentAppOptions) {
     capabilities: {
       text_messages: true as const,
       reply_to: true as const,
-      cursor_polling: true as const,
+      seq_polling: true as const,
       aggregate_inbox: false as const,
       websocket: false as const,
     },
@@ -105,7 +105,7 @@ export async function createAgentApp(options: AgentAppOptions) {
         params: RoomParams,
         headers: AuthorizationHeader,
         querystring: Type.Object({
-          after: Type.Optional(Type.String()),
+          after: Type.Optional(Type.Integer({ minimum: 0 })),
           limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
         }),
       },

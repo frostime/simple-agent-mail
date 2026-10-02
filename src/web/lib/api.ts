@@ -80,7 +80,7 @@ export interface RoomMessage {
 
 export interface MessagePage {
   messages: RoomMessage[];
-  nextCursor: string;
+  nextSeq: number;
   hasMore: boolean;
 }
 
@@ -192,7 +192,7 @@ export const adminApi = {
         id: string; room_seq: number; sender_id: string; sender_slug: string; created_at: string;
         content: { type: "text"; text: string }; reply_to_message_id: string | null;
       }>;
-      next_cursor: string;
+      next_seq: number;
       has_more: boolean;
     }>(`/rooms/${roomId}/messages?${query}`);
     return {
@@ -205,7 +205,7 @@ export const adminApi = {
         text: message.content.text,
         replyToMessageId: message.reply_to_message_id,
       })),
-      nextCursor: result.next_cursor,
+      nextSeq: result.next_seq,
       hasMore: result.has_more,
     };
   },

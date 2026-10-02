@@ -56,18 +56,4 @@ export function futureIso(hours: number): string {
   return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
 }
 
-export function encodeCursor(roomId: string, sequence: number): string {
-  return `c1.${Buffer.from(JSON.stringify([roomId, sequence]), "utf8").toString("base64url")}`;
-}
 
-export function decodeCursor(cursor: string, roomId: string): number {
-  try {
-    const [version, payload] = cursor.split(".");
-    if (version !== "c1" || !payload) throw new Error();
-    const [cursorRoomId, sequence] = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as unknown[];
-    if (cursorRoomId !== roomId || !Number.isSafeInteger(sequence) || Number(sequence) < 0) throw new Error();
-    return Number(sequence);
-  } catch {
-    throw new ApiError(400, "invalid_cursor", "The cursor is invalid for this room.");
-  }
-}

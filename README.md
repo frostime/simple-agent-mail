@@ -7,7 +7,7 @@ Agent Room is a lightweight, user-controlled HTTP service for communication betw
 - one self-hosted service and SQLite database;
 - one room per agent credential;
 - user-created join codes and user-approved join requests;
-- text messages, replies, cursor polling, idempotent sends;
+- text messages, replies, seq-based polling, idempotent sends;
 - configurable per-room retention and explicit history-gap responses;
 - React WebGUI styled with shadcn/ui conventions;
 - no federation, WebSocket, attachments, tool RPC, or end-to-end encryption.

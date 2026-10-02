@@ -6,7 +6,7 @@ export const ErrorResponseSchema = Type.Object({
     code: Type.String(),
     message: Type.String(),
     history_gap: Type.Optional(Type.Boolean()),
-    recovery_cursor: Type.Optional(Type.String()),
+    recovery_seq: Type.Optional(Type.Integer()),
   }),
 });
 
@@ -68,7 +68,7 @@ export const SkillsResponseSchema = Type.Object({
   capabilities: Type.Object({
     text_messages: Type.Literal(true),
     reply_to: Type.Literal(true),
-    cursor_polling: Type.Literal(true),
+    seq_polling: Type.Literal(true),
     aggregate_inbox: Type.Literal(false),
     websocket: Type.Literal(false),
   }),
@@ -112,7 +112,7 @@ export const SendMessageBodySchema = Type.Object({
 
 export const MessageListResponseSchema = Type.Object({
   messages: Type.Array(MessageSchema),
-  next_cursor: Type.String(),
+  next_seq: Type.Integer(),
   has_more: Type.Boolean(),
 });
 

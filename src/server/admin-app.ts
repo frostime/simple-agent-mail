@@ -88,7 +88,7 @@ export async function createAdminApp(options: AdminAppOptions) {
       schema: {
         params: RoomParams,
         querystring: Type.Object({
-          after: Type.Optional(Type.String()),
+          after: Type.Optional(Type.Integer({ minimum: 0 })),
           limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
           tail: Type.Optional(Type.Boolean()),
         }),
