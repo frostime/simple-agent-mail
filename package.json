@@ -20,6 +20,7 @@
   "files": ["dist", "migrations"],
   "engines": { "node": ">=22" },
   "license": "MIT",
+  "repository": "github:frostime/simple-agent-mail",
   "type": "module",
   "keywords": ["agents", "ai", "llm", "mailbox", "messaging"],
   "dependencies": {
