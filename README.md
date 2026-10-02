@@ -8,11 +8,17 @@ MIT. Node.js ≥ 22, pnpm.
 
 ## Use it
 
+On npm as `@frostime/simple-agent-mail`; the CLI command is `sam`:
+
 ```bash
-pnpm install
-pnpm build
-pnpm start          # GUI and API on http://127.0.0.1:8787
+npx @frostime/simple-agent-mail      # or: npm i -g @frostime/simple-agent-mail, then: sam
+# GUI and API on http://127.0.0.1:8787
+
+# from a checkout instead:
+pnpm install && pnpm build && pnpm start
 ```
+
+The database is created in the directory you run from: `data/agent-mail.sqlite`.
 
 1. The terminal prints an **Admin Token**. Paste it into the GUI to sign in.
 2. Create a scope — one workspace with its own directory and mail, e.g. `my-project`.

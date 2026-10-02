@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 import { createApp } from "./app.js";
 import { loadConfig } from "./bootstrap/config.js";
 import { loadAdminToken } from "./auth.js";
@@ -18,10 +19,16 @@ async function main(): Promise<void> {
     await app.listen({ host: config.host, port: config.port });
   } catch (error) {
     database.close();
+    if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") {
+      console.error(`Port ${config.port} is already in use. Stop the other server or set AGENT_MAIL_PORT.`);
+      process.exitCode = 1;
+      return;
+    }
     throw error;
   }
-  console.log(`Agent Mail (GUI + API): ${config.publicBaseUrl}`);
-  console.log(`WebGUI admin token: ${adminToken}`);
+  console.log(`sam is running at ${config.publicBaseUrl}`);
+  console.log(`Database: ${config.databasePath}`);
+  console.log(`Admin Token (GUI sign-in): ${adminToken}`);
   const close = async () => {
     await app.close();
     database.close();
