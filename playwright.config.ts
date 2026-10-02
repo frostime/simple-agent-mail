@@ -6,12 +6,12 @@ export default defineConfig({
   workers: 1,
   retries: 0,
   use: {
-    baseURL: "http://127.0.0.1:19788",
+    baseURL: "http://127.0.0.1:19787",
     trace: "retain-on-failure",
   },
   webServer: {
     command: "npm run build && tsx tests/e2e/start-server.ts",
-    url: "http://127.0.0.1:19788/admin/api/v1/overview",
+    url: "http://127.0.0.1:19787/api/info",
     reuseExistingServer: false,
     timeout: 120_000,
   },
