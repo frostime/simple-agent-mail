@@ -10,9 +10,10 @@ interface MailboxPanelProps {
   scope: string;
   mailbox: Mailbox;
   onReply: (message: Mail) => void;
+  onDeleted: (id: number) => void;
 }
 
-export function MailboxPanel({ scope, mailbox, onReply }: MailboxPanelProps) {
+export function MailboxPanel({ scope, mailbox, onReply, onDeleted }: MailboxPanelProps) {
   const client = useQueryClient();
   const [view, setView] = useState<View>("inbox");
   const [selected, setSelected] = useState<Mail | null>(null);
@@ -34,6 +35,23 @@ export function MailboxPanel({ scope, mailbox, onReply }: MailboxPanelProps) {
       void client.invalidateQueries({ queryKey: ["scopes"] });
     },
   });
+
+  const deleteMail = useMutation({
+    mutationFn: (id: number) => api.deleteMail(scope, id),
+    onSuccess: (_, id) => {
+      setSelected((current) => current?.id === id ? null : current);
+      onDeleted(id);
+      client.removeQueries({ queryKey: ["scope", scope, "message", id] });
+      void client.invalidateQueries({ queryKey: ["scope", scope] });
+      void client.invalidateQueries({ queryKey: ["scopes"] });
+    },
+  });
+
+  function confirmMailDeletion(message: Mail) {
+    if (window.confirm(`Permanently delete mail #${message.id}? It will be removed from the sender's sent mail and ALL recipients' inboxes. Replies keep their text but lose the link to this mail. This cannot be undone.`)) {
+      deleteMail.mutate(message.id);
+    }
+  }
 
   function selectView(nextView: View) {
     setView(nextView);
@@ -64,6 +82,7 @@ export function MailboxPanel({ scope, mailbox, onReply }: MailboxPanelProps) {
         <small>Updates every 5 seconds. Opening mail does not mark it read.</small>
       </p>
       <ErrorNotice error={mail.error} />
+      <ErrorNotice error={deleteMail.error} />
       {mail.isPending && <p role="status">Loading mail…</p>}
       {!mail.isPending && items.length === 0 && (
         <p className="empty">No {view === "unread" ? "unread " : view === "sent" ? "sent " : ""}mail.</p>
@@ -100,6 +119,9 @@ export function MailboxPanel({ scope, mailbox, onReply }: MailboxPanelProps) {
           )}
           <div className="actions">
             <button onClick={() => replyToMail(opened)}>Reply</button>
+            <button className="danger" disabled={deleteMail.isPending} onClick={() => confirmMailDeletion(opened)}>
+              {deleteMail.isPending ? "Deleting mail…" : "Delete mail"}
+            </button>
             {view !== "sent" && (opened.read_at ? (
               <small>Read {timestamp(opened.read_at)}</small>
             ) : (

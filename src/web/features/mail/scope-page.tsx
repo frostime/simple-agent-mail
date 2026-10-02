@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
-import { useParams } from "react-router-dom";
-import type { Mail } from "../../../contracts/index";
+import { useNavigate, useParams } from "react-router-dom";
+import type { Mail, Mailbox } from "../../../contracts/index";
 import { ErrorNotice } from "../../components/error-notice";
 import { api } from "../../lib/api";
 import { Composer, type ReplyRequest } from "./composer";
@@ -15,6 +15,7 @@ export function ScopePage() {
 
 function ScopeWorkspace({ scope }: { scope: string }) {
   const client = useQueryClient();
+  const navigate = useNavigate();
   const detail = useQuery({
     queryKey: ["scope", scope, "detail"],
     queryFn: () => api.scope(scope),
@@ -60,6 +61,50 @@ function ScopeWorkspace({ scope }: { scope: string }) {
     },
   });
 
+  const deleteMailbox = useMutation({
+    mutationFn: (target: { id: number; name: string }) => api.deleteMailbox(scope, target.id),
+    onSuccess: async (_, target) => {
+      await client.cancelQueries({ queryKey: ["scope", scope] });
+      setMailbox(1);
+      setReply(null);
+      if (disclosure?.name === target.name) dismissToken();
+      client.removeQueries({ queryKey: ["scope", scope, "mail"] });
+      client.removeQueries({ queryKey: ["scope", scope, "message"] });
+      client.setQueryData<{ items: Mailbox[] }>(
+        ["scope", scope, "directory"],
+        (current) => current && { items: current.items.filter((item) => item.id !== target.id) },
+      );
+      refreshScope();
+    },
+  });
+
+  function confirmMailboxDeletion() {
+    if (!currentMailbox || currentMailbox.id === 1) return;
+    if (window.confirm(`Permanently delete mailbox "${currentMailbox.name}" (#${currentMailbox.id})? ALL mail it sent or received will be deleted for the sender and every recipient, including shared mail. Its token will stop working, and its name and ID cannot be reused. This cannot be undone.`)) {
+      deleteMailbox.mutate(currentMailbox);
+    }
+  }
+
+  const deleteScope = useMutation({
+    mutationFn: () => api.deleteScope(scope),
+    onSuccess: async () => {
+      await client.cancelQueries({ queryKey: ["scope", scope] });
+      navigate("/");
+      client.removeQueries({ queryKey: ["scope", scope] });
+      void client.invalidateQueries({ queryKey: ["scopes"] });
+    },
+  });
+
+  function confirmScopeDeletion() {
+    if (window.confirm(`Permanently delete scope "${scope}"? All its mailboxes and mail, including deliveries to every recipient, will be deleted. This cannot be undone.`)) {
+      deleteScope.mutate();
+    }
+  }
+
+  function mailDeleted(id: number) {
+    setReply((current) => current?.mailId === id ? null : current);
+  }
+
   function registerMailbox(event: FormEvent) {
     event.preventDefault();
     register.mutate();
@@ -97,8 +142,14 @@ function ScopeWorkspace({ scope }: { scope: string }) {
           <h1>{scope}</h1>
           <p className="description">{detail.data?.description}</p>
         </div>
-        <button onClick={refreshScope}>Refresh</button>
+        <div className="actions">
+          <button onClick={refreshScope}>Refresh</button>
+          <button className="danger" disabled={deleteScope.isPending} onClick={confirmScopeDeletion}>
+            {deleteScope.isPending ? "Deleting scope…" : "Delete scope"}
+          </button>
+        </div>
       </header>
+      <ErrorNotice error={deleteScope.error} />
       <ErrorNotice error={detail.error} />
       {detail.isPending && <p role="status">Loading scope…</p>}
       <details className="onboarding" open>
@@ -168,6 +219,7 @@ function ScopeWorkspace({ scope }: { scope: string }) {
           </form>
         </section>
         <section className="mailbox-content">
+          <ErrorNotice error={deleteMailbox.error} />
           {disclosure && (
             <MailboxToken
               key={disclosure.token}
@@ -177,15 +229,26 @@ function ScopeWorkspace({ scope }: { scope: string }) {
           )}
           {currentMailbox && currentMailbox.id !== 1 && (
             <div className="token-reset">
-              <button disabled={resetToken.isPending} onClick={() => resetToken.mutate(currentMailbox)}>
-                {resetToken.isPending ? "Resetting…" : "Reset mailbox token"}
-              </button>
+              <div className="actions">
+                <button disabled={resetToken.isPending || deleteMailbox.isPending} onClick={() => resetToken.mutate(currentMailbox)}>
+                  {resetToken.isPending ? "Resetting…" : "Reset mailbox token"}
+                </button>
+                <button className="danger" disabled={deleteMailbox.isPending || resetToken.isPending} onClick={confirmMailboxDeletion}>
+                  {deleteMailbox.isPending ? "Deleting mailbox…" : "Delete mailbox"}
+                </button>
+              </div>
               <small>For {currentMailbox.name}. Use for a lost token; the old token becomes invalid.</small>
               <ErrorNotice error={resetToken.error} />
             </div>
           )}
           {currentMailbox && (
-            <MailboxPanel key={mailbox} scope={scope} mailbox={currentMailbox} onReply={startReply} />
+            <MailboxPanel
+              key={mailbox}
+              scope={scope}
+              mailbox={currentMailbox}
+              onReply={startReply}
+              onDeleted={mailDeleted}
+            />
           )}
           <Composer
             scope={scope}

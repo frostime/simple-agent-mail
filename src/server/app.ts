@@ -94,6 +94,10 @@ export async function createApp(options: AppOptions) {
       reply.status(201).send(store.createScope(request.body)),
     );
     routes.get("/scopes/:scope", { schema: { params: ScopeParams, security: tokenSecurity } }, async (request) => store.getScope(request.params.scope));
+    routes.delete("/scopes/:scope", { schema: { params: ScopeParams, security: tokenSecurity } }, async (request, reply) => {
+      store.deleteScope(request.params.scope);
+      return reply.status(204).send();
+    });
     routes.get("/scopes/:scope/instructions", { schema: { params: ScopeParams, security: tokenSecurity } }, async (request, reply) =>
       reply.type("text/plain; charset=utf-8").send(instructions(request.params.scope)),
     );
@@ -103,6 +107,10 @@ export async function createApp(options: AppOptions) {
     routes.post("/scopes/:scope/mailboxes", { schema: { params: ScopeParams, body: RegisterMailboxSchema, security: tokenSecurity } }, async (request, reply) =>
       reply.status(201).send(store.registerMailbox(request.params.scope, request.body)),
     );
+    routes.delete("/scopes/:scope/mailboxes/:mailbox", { schema: { params: MailboxParams, security: tokenSecurity } }, async (request, reply) => {
+      store.deleteMailbox(request.params.scope, request.params.mailbox);
+      return reply.status(204).send();
+    });
     routes.post("/scopes/:scope/mailboxes/:mailbox/token", { schema: { params: MailboxParams, security: tokenSecurity } }, async (request) =>
       ({ token: store.resetMailboxToken(request.params.scope, request.params.mailbox) }),
     );
@@ -115,6 +123,10 @@ export async function createApp(options: AppOptions) {
     routes.get("/scopes/:scope/mail/:mailId", { schema: { params: MailParams, security: tokenSecurity } }, async (request) =>
       store.getMail(request.params.scope, request.params.mailId),
     );
+    routes.delete("/scopes/:scope/mail/:mailId", { schema: { params: MailParams, security: tokenSecurity } }, async (request, reply) => {
+      store.deleteMail(request.params.scope, request.params.mailId);
+      return reply.status(204).send();
+    });
     routes.get("/scopes/:scope/mailboxes/:mailbox/inbox", { schema: { params: MailboxParams, querystring: MailQuerySchema, security: tokenSecurity } }, async (request) =>
       store.listMail(request.params.scope, request.query, { inbox: request.params.mailbox }),
     );

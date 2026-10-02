@@ -1,9 +1,20 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { ApiError } from "./core.js";
 import type { SqliteDatabase } from "./storage/sqlite/database.js";
 
-export function newToken(): string {
-  return randomBytes(24).toString("base64url");
+export function newMailboxToken(): string {
+  const digits = "0123456789";
+  const uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const lowercase = "abcdefghijklmnopqrstuvwxyz";
+  const alphabet = digits + uppercase + lowercase;
+  const pick = (characters: string) => characters[randomInt(characters.length)]!;
+  const characters = [pick(digits), pick(uppercase), pick(lowercase)];
+  while (characters.length < 8) characters.push(pick(alphabet));
+  for (let index = characters.length - 1; index > 0; index--) {
+    const other = randomInt(index + 1);
+    [characters[index], characters[other]] = [characters[other]!, characters[index]!];
+  }
+  return characters.join("");
 }
 
 export function hashToken(token: string): string {
@@ -29,7 +40,7 @@ export function requireAdmin(authorization: string | undefined, adminToken: stri
 export function loadAdminToken(database: SqliteDatabase, configuredToken?: string): string {
   const saved = database.prepare("SELECT value FROM server_settings WHERE name = 'admin_token'")
     .get() as { value: string } | undefined;
-  const token = configuredToken || saved?.value || newToken();
+  const token = configuredToken || saved?.value || randomBytes(24).toString("base64url");
   database.prepare("INSERT INTO server_settings(name, value) VALUES ('admin_token', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value")
     .run(token);
   return token;

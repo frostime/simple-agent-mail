@@ -2,7 +2,7 @@ import type {
   Address, CreateScope, DirectoryMailbox, Mail, Mailbox, MailboxRef, MailPage, MailQuery,
   RegisteredMailbox, RegisterMailbox, Scope, SendMail,
 } from "../contracts/index.js";
-import { hashToken, newToken } from "./auth.js";
+import { hashToken, newMailboxToken } from "./auth.js";
 import { ApiError } from "./core.js";
 import type { SqliteDatabase } from "./storage/sqlite/database.js";
 
@@ -20,7 +20,7 @@ interface MailRow {
 
 const scopeSelect = `
   SELECT s.*,
-    (SELECT COUNT(*) FROM mailboxes b WHERE b.scope = s.name) AS mailbox_count,
+    (SELECT COUNT(*) FROM mailboxes b WHERE b.scope = s.name AND b.deleted_at IS NULL) AS mailbox_count,
     (SELECT COUNT(*) FROM deliveries d WHERE d.scope = s.name AND d.read_at IS NULL) AS unread_count
   FROM scopes s`;
 const mailboxSelect = `
@@ -29,6 +29,10 @@ const mailboxSelect = `
      WHERE d.scope = b.scope AND d.mailbox_id = b.id AND d.read_at IS NULL) AS unread_count
   FROM mailboxes b`;
 const mailFrom = "FROM mail m JOIN mailboxes sender ON sender.scope = m.scope AND sender.id = m.sender_id";
+
+function deletedMailboxError(mailbox: MailboxRef): ApiError {
+  return new ApiError(410, "mailbox_deleted", `Mailbox '${mailbox.name}' (#${mailbox.id}) has been deleted.`);
+}
 
 // SQLite owns mail and recipient read state. HTTP and the GUI share these operations.
 export class MailStore {
@@ -57,38 +61,64 @@ export class MailStore {
     })();
   }
 
+  deleteScope(scope: string): void {
+    const actualScope = this.getScope(scope).name;
+    this.database.transaction(() => {
+      this.database.prepare("DELETE FROM deliveries WHERE scope = ?").run(actualScope);
+      this.database.prepare("DELETE FROM mail WHERE scope = ?").run(actualScope);
+      this.database.prepare("DELETE FROM mailboxes WHERE scope = ?").run(actualScope);
+      this.database.prepare("DELETE FROM scopes WHERE name = ?").run(actualScope);
+    })();
+  }
+
   listMailboxes(scope: string): Mailbox[] {
     const actualScope = this.getScope(scope).name;
-    return this.database.prepare(mailboxSelect + " WHERE b.scope = ? ORDER BY b.id").all(actualScope) as Mailbox[];
+    return this.database.prepare(mailboxSelect + " WHERE b.scope = ? AND b.deleted_at IS NULL ORDER BY b.id").all(actualScope) as Mailbox[];
   }
 
   getMailbox(scope: string, address: Address): Mailbox {
     const actualScope = this.getScope(scope).name;
     const byId = typeof address === "number" || /^\d+$/.test(address);
-    const mailbox = this.database.prepare(mailboxSelect + ` WHERE b.scope = ? AND b.${byId ? "id" : "name"} = ?`)
-      .get(actualScope, byId ? Number(address) : address) as Mailbox | undefined;
-    if (!mailbox) throw new ApiError(404, "mailbox_not_found", `Mailbox '${address}' does not exist in '${actualScope}'.`);
-    return mailbox;
+    const record = this.database.prepare(`SELECT id, name, deleted_at FROM mailboxes WHERE scope = ? AND ${byId ? "id" : "name"} = ?`)
+      .get(actualScope, byId ? Number(address) : address) as (MailboxRef & { deleted_at: string | null }) | undefined;
+    if (!record) throw new ApiError(404, "mailbox_not_found", `Mailbox '${address}' does not exist in '${actualScope}'.`);
+    if (record.deleted_at !== null) throw deletedMailboxError(record);
+    return this.database.prepare(mailboxSelect + " WHERE b.scope = ? AND b.id = ?").get(actualScope, record.id) as Mailbox;
   }
 
   listAddresses(scope: string): DirectoryMailbox[] {
     const actualScope = this.getScope(scope).name;
-    return this.database.prepare("SELECT scope, id, name, description, created_at FROM mailboxes WHERE scope = ? ORDER BY id")
+    return this.database.prepare("SELECT scope, id, name, description, created_at FROM mailboxes WHERE scope = ? AND deleted_at IS NULL ORDER BY id")
       .all(actualScope) as DirectoryMailbox[];
   }
 
   authenticateMailbox(scope: string, token: string): Mailbox {
     const actualScope = this.getScope(scope).name;
-    const mailbox = this.database.prepare(mailboxSelect + " WHERE b.scope = ? AND b.token_hash = ?")
+    const mailbox = this.database.prepare(mailboxSelect + " WHERE b.scope = ? AND b.token_hash = ? AND b.deleted_at IS NULL")
       .get(actualScope, hashToken(token)) as Mailbox | undefined;
     if (!mailbox) throw new ApiError(401, "invalid_mailbox_token", "The mailbox token is invalid for this scope.");
     return mailbox;
   }
 
+  deleteMailbox(scope: string, address: Address): void {
+    const mailbox = this.getMailbox(scope, address);
+    if (mailbox.id === 1) throw new ApiError(400, "user_mailbox", "The user mailbox cannot be deleted. Delete the scope instead.");
+    this.database.transaction(() => {
+      const mail = this.database.prepare(`
+        SELECT m.id FROM mail m WHERE m.scope = ? AND (m.sender_id = ? OR EXISTS (
+          SELECT 1 FROM deliveries d WHERE d.scope = m.scope AND d.mail_id = m.id AND d.mailbox_id = ?
+        ))`).all(mailbox.scope, mailbox.id, mailbox.id) as { id: number }[];
+      for (const message of mail) this.deleteMail(mailbox.scope, message.id);
+      // Retain the address so future sends report deletion and IDs/names stay retired.
+      this.database.prepare("UPDATE mailboxes SET deleted_at = ?, token_hash = NULL WHERE scope = ? AND id = ?")
+        .run(new Date().toISOString(), mailbox.scope, mailbox.id);
+    })();
+  }
+
   resetMailboxToken(scope: string, address: Address): string {
     const mailbox = this.getMailbox(scope, address);
     if (mailbox.id === 1) throw new ApiError(400, "user_mailbox", "The user mailbox is managed through the WebGUI, not an agent token.");
-    const token = newToken();
+    const token = newMailboxToken();
     this.database.prepare("UPDATE mailboxes SET token_hash = ? WHERE scope = ? AND id = ?")
       .run(hashToken(token), mailbox.scope, mailbox.id);
     return token;
@@ -97,14 +127,15 @@ export class MailStore {
   registerMailbox(scope: string, body: RegisterMailbox): RegisteredMailbox {
     const actualScope = this.getScope(scope).name;
     return this.database.transaction(() => {
-      const existing = this.database.prepare("SELECT id FROM mailboxes WHERE scope = ? AND name = ?")
-        .get(actualScope, body.name) as { id: number } | undefined;
+      const existing = this.database.prepare("SELECT id, name, deleted_at FROM mailboxes WHERE scope = ? AND name = ?")
+        .get(actualScope, body.name) as (MailboxRef & { deleted_at: string | null }) | undefined;
       if (existing) {
-        throw new ApiError(409, "mailbox_exists", `Mailbox '${body.name}' already exists with ID ${existing.id}. Resume with your saved token, choose another name, or ask the user to reset your token.`);
+        if (existing.deleted_at !== null) throw deletedMailboxError(existing);
+        throw new ApiError(409, "mailbox_exists", `Mailbox '${body.name}' already exists with ID ${existing.id}. Resume with your token, choose another name, or ask the user to reset your token.`);
       }
       const { id } = this.database.prepare("SELECT COALESCE(MAX(id), 0) + 1 AS id FROM mailboxes WHERE scope = ?")
         .get(actualScope) as { id: number };
-      const token = newToken();
+      const token = newMailboxToken();
       this.database.prepare("INSERT INTO mailboxes(scope, id, name, description, created_at, token_hash) VALUES (?, ?, ?, ?, ?, ?)")
         .run(actualScope, id, body.name, body.description ?? "", new Date().toISOString(), hashToken(token));
       return { ...this.getMailbox(actualScope, id), token };
@@ -142,6 +173,16 @@ export class MailStore {
       if (!delivery) throw new ApiError(403, "mail_forbidden", "You can only inspect mail you sent or received.");
     }
     return this.toMail({ ...row, read_at: null });
+  }
+
+  deleteMail(scope: string, id: number): void {
+    const mail = this.getMail(scope, id);
+    this.database.transaction(() => {
+      // Keep replies as mail in their own right when their parent is deleted.
+      this.database.prepare("UPDATE mail SET reply_to = NULL WHERE scope = ? AND reply_to = ?").run(mail.scope, id);
+      this.database.prepare("DELETE FROM deliveries WHERE scope = ? AND mail_id = ?").run(mail.scope, id);
+      this.database.prepare("DELETE FROM mail WHERE scope = ? AND id = ?").run(mail.scope, id);
+    })();
   }
 
   listMail(scope: string, query: MailQuery, folder?: { inbox: Address } | { sent: Address }): MailPage {

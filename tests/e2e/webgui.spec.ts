@@ -140,7 +140,8 @@ test("registration reveals tokens once, reset invalidates old token, and failed 
   const disclosure = page.getByRole("region", { name: "Mailbox token", exact: true });
   await expect(disclosure).toBeVisible();
   const oldToken = await disclosure.getByLabel("Mailbox token", { exact: true }).inputValue();
-  expect(oldToken.length).toBeGreaterThan(10);
+  expect(oldToken.length).toBe(8);
+  expect(/^[A-Za-z0-9]{8}$/.test(oldToken)).toBe(true);
   expect((await request.get(`/api/scopes/${scope}/mailboxes/helper/inbox`, { headers: { authorization: `Bearer ${oldToken}` } })).status()).toBe(200);
   await disclosure.getByRole("button", { name: "Copy mailbox token" }).click();
   await expect(disclosure.getByRole("status")).toBeVisible();
@@ -153,6 +154,7 @@ test("registration reveals tokens once, reset invalidates old token, and failed 
   await expect(disclosure.getByText(/old token is now invalid/i)).toBeVisible();
   const replacement = await disclosure.getByLabel("Mailbox token", { exact: true }).inputValue();
   expect(replacement === oldToken).toBe(false);
+  expect(/^[A-Za-z0-9]{8}$/.test(replacement)).toBe(true);
   expect((await request.get(`/api/scopes/${scope}/mailboxes/helper/inbox`, { headers: { authorization: `Bearer ${oldToken}` } })).status()).toBe(401);
   expect((await request.get(`/api/scopes/${scope}/mailboxes/helper/inbox`, { headers: { authorization: `Bearer ${replacement}` } })).status()).toBe(200);
   await disclosure.getByRole("button", { name: "I saved the token" }).click();
@@ -284,4 +286,225 @@ test("drafts survive navigation; all GUI replies stay user-owned; original mail 
   expect(sent.items[0]!.from).toEqual({ id: 1, name: "user" });
   expect(sent.items[0]!.to.map((recipient) => recipient.name)).toEqual(["other"]);
   expect(sent.items[0]!.reply_to).toBe(incoming.id);
+});
+
+test("admin deletion is permanent for all recipients, preserves replies and drafts, and supports cancel", async ({ page, request }) => {
+  const scope = scopeName();
+  const adminRoot = `/api/admin/scopes/${scope}`;
+  const publicRoot = `/api/scopes/${scope}`;
+  await createScope(request, scope);
+  const peer = await registerAgent(request, scope, "peer");
+  const other = await registerAgent(request, scope, "other");
+  const parentResponse = await request.post(`${adminRoot}/mail`, {
+    headers: adminHeaders,
+    data: { to: ["peer", "other"], subject: "Delete this parent", body: "Original shared context." },
+  });
+  expect(parentResponse.status()).toBe(201);
+  const parent = await parentResponse.json() as Mail;
+  const replyResponse = await request.post(`${publicRoot}/mail`, {
+    headers: { authorization: `Bearer ${peer.token}` },
+    data: { to: ["user"], subject: "Surviving reply", body: "Keep this reply.\n  Its text must survive.", reply_to: parent.id },
+  });
+  expect(replyResponse.status()).toBe(201);
+  const reply = await replyResponse.json() as Mail;
+  const agentHeaders = { authorization: `Bearer ${peer.token}` };
+  expect((await request.delete(`${adminRoot}/mail/${parent.id}`, { headers: agentHeaders })).status()).toBe(401);
+  expect((await request.delete(adminRoot, { headers: agentHeaders })).status()).toBe(401);
+  expect((await request.delete(`${publicRoot}/mail/${parent.id}`, { headers: agentHeaders })).status()).toBe(404);
+  expect((await request.delete(publicRoot, { headers: agentHeaders })).status()).toBe(404);
+
+  await signIn(page, `/scopes/${scope}`);
+  await page.getByRole("button", { name: /^Surviving reply/ }).click();
+  await page.getByRole("button", { name: `In reply to #${parent.id}`, exact: true }).click();
+  await expect(page.getByRole("region", { name: `Original mail #${parent.id}` }).locator("pre")).toHaveText("Original shared context.");
+  await page.getByRole("button", { name: "Sent", exact: true }).click();
+  await page.getByRole("button", { name: /^Delete this parent/ }).click();
+  const parentArticle = page.getByRole("article", { name: `Mail #${parent.id}`, exact: true });
+  await parentArticle.getByRole("button", { name: "Reply", exact: true }).click();
+  await page.getByLabel("Body", { exact: true }).fill("Unfinished draft.\n  Keep it exactly.");
+  await expect(page.getByText(`Replying to #${parent.id}`, { exact: false })).toBeVisible();
+  page.once("dialog", async (dialog) => {
+    expect(dialog.message()).toContain("ALL recipients");
+    await dialog.dismiss();
+  });
+  await parentArticle.getByRole("button", { name: "Delete mail", exact: true }).click();
+  await expect(parentArticle).toBeVisible();
+  expect((await agentInbox(request, scope, peer)).items.map((mail) => mail.id)).toContain(parent.id);
+  expect((await agentInbox(request, scope, other)).items.map((mail) => mail.id)).toContain(parent.id);
+
+  // A failed mutation must retain the detail and draft, allowing an explicit retry.
+  await page.route(`**/api/admin/scopes/${scope}/mail/${parent.id}`, async (route) => {
+    if (route.request().method() === "DELETE") {
+      await route.fulfill({ status: 503, json: { error: { code: "unavailable", message: "Deletion temporarily unavailable" } } });
+    } else {
+      await route.continue();
+    }
+  });
+  page.once("dialog", (dialog) => dialog.accept());
+  await parentArticle.getByRole("button", { name: "Delete mail", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveText("Deletion temporarily unavailable");
+  await expect(parentArticle).toBeVisible();
+  await page.unroute(`**/api/admin/scopes/${scope}/mail/${parent.id}`);
+  page.once("dialog", (dialog) => dialog.accept());
+  await parentArticle.getByRole("button", { name: "Delete mail", exact: true }).click();
+  await expect(parentArticle).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Remove reply link" })).toHaveCount(0);
+  await expect(page.getByLabel("To", { exact: true })).toHaveValue("peer, other");
+  await expect(page.getByLabel("Subject (optional)")).toHaveValue("Re: Delete this parent");
+  await expect(page.getByLabel("Body", { exact: true })).toHaveValue("Unfinished draft.\n  Keep it exactly.");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect((await agentInbox(request, scope, peer)).items).toHaveLength(0);
+  expect((await agentInbox(request, scope, other)).items).toHaveLength(0);
+  const sent = await (await request.get(`${adminRoot}/mailboxes/user/sent`, { headers: adminHeaders })).json() as MailPage;
+  expect(sent.items).toHaveLength(0);
+  const afterDeletion = await (await request.get(`${adminRoot}/mail/${reply.id}`, { headers: adminHeaders })).json() as Mail;
+  expect(afterDeletion.body).toBe("Keep this reply.\n  Its text must survive.");
+  expect(afterDeletion.reply_to).toBeNull();
+  const counts = await (await request.get(adminRoot, { headers: adminHeaders })).json() as { unread_count: number };
+  expect(counts.unread_count).toBe(1);
+  const directory = page.getByRole("region", { name: "Mailbox directory" });
+  await expect(directory.getByRole("button", { name: /^peer · #2 0 unread/ })).toBeVisible();
+  await expect(directory.getByRole("button", { name: /^other · #3 0 unread/ })).toBeVisible();
+  await page.getByRole("button", { name: "Inbox / history", exact: true }).click();
+  await page.getByRole("button", { name: /^Surviving reply/ }).click();
+  const replyArticle = page.getByRole("article", { name: `Mail #${reply.id}`, exact: true });
+  await expect(replyArticle.locator("pre")).toHaveText("Keep this reply.\n  Its text must survive.");
+  await expect(replyArticle.getByRole("button", { name: /^In reply to/ })).toHaveCount(0);
+
+  page.once("dialog", async (dialog) => {
+    expect(dialog.message()).toContain("All its mailboxes and mail");
+    await dialog.dismiss();
+  });
+  await page.getByRole("button", { name: "Delete scope", exact: true }).click();
+  await expect(page.getByRole("heading", { name: scope, exact: true })).toBeVisible();
+  expect((await request.get(adminRoot, { headers: adminHeaders })).status()).toBe(200);
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Delete scope", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Your agent mailbox", exact: true })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Scopes" }).getByRole("link", { name: new RegExp(scope) })).toHaveCount(0);
+  await expect(directory).toHaveCount(0);
+  await expect(page.getByLabel("Agent onboarding prompt")).toHaveCount(0);
+  for (const path of [adminRoot, `${adminRoot}/mailboxes`, `${adminRoot}/instructions`, `${adminRoot}/mail/${reply.id}`]) {
+    expect((await request.get(path, { headers: adminHeaders })).status()).toBe(404);
+  }
+});
+
+test("delete an empty agent mailbox with confirmation, error recovery, and token dismissal", async ({ page, request }) => {
+  const scope = scopeName();
+  const adminRoot = `/api/admin/scopes/${scope}`;
+  await createScope(request, scope);
+  await signIn(page, `/scopes/${scope}`);
+  await expect(page.getByRole("button", { name: "Delete mailbox", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Reset mailbox token", exact: true })).toHaveCount(0);
+  expect((await request.delete(`${adminRoot}/mailboxes/1`, { headers: adminHeaders })).status()).toBe(400);
+  await page.getByLabel("Mailbox name", { exact: true }).fill("empty-agent");
+  await page.getByRole("button", { name: "Register mailbox", exact: true }).click();
+  const disclosure = page.getByRole("region", { name: "Mailbox token", exact: true });
+  await expect(disclosure).toBeVisible();
+  const token = await disclosure.getByLabel("Mailbox token", { exact: true }).inputValue();
+  const agentHeaders = { authorization: `Bearer ${token}` };
+  expect((await request.delete(`${adminRoot}/mailboxes/2`, { headers: agentHeaders })).status()).toBe(401);
+  expect((await request.delete(`/api/scopes/${scope}/mailboxes/2`, { headers: agentHeaders })).status()).toBe(404);
+  const directory = page.getByRole("region", { name: "Mailbox directory" });
+  await directory.getByRole("button", { name: /^empty-agent · #2/ }).click();
+  await expect(page.getByText("No mail.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Delete mailbox", exact: true })).toBeVisible();
+  page.once("dialog", async (dialog) => {
+    expect(dialog.message()).toContain('"empty-agent" (#2)');
+    expect(dialog.message()).toContain("ALL mail it sent or received");
+    await dialog.dismiss();
+  });
+  await page.getByRole("button", { name: "Delete mailbox", exact: true }).click();
+  await expect(directory.getByRole("button", { name: /^empty-agent · #2/ })).toBeVisible();
+  await expect(disclosure).toBeVisible();
+  await page.route(`**/api/admin/scopes/${scope}/mailboxes/2`, async (route) => {
+    if (route.request().method() === "DELETE") {
+      await route.fulfill({ status: 503, json: { error: { code: "unavailable", message: "Mailbox deletion temporarily unavailable" } } });
+    } else {
+      await route.continue();
+    }
+  });
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Delete mailbox", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveText("Mailbox deletion temporarily unavailable");
+  await expect(directory.getByRole("button", { name: /^empty-agent · #2/ })).toBeVisible();
+  await page.unroute(`**/api/admin/scopes/${scope}/mailboxes/2`);
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Delete mailbox", exact: true }).click();
+  await expect(directory.getByRole("button", { name: /^empty-agent · #2/ })).toHaveCount(0);
+  await expect(directory.getByRole("button", { name: /^user · #1/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(disclosure).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Delete mailbox", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect((await request.get(`/api/scopes/${scope}/mailboxes/2/inbox`, { headers: agentHeaders })).status()).toBe(401);
+  const recreation = await request.post(`/api/scopes/${scope}/mailboxes`, { data: { name: "empty-agent" } });
+  expect(recreation.status()).toBe(410);
+  expect((await recreation.json()).error.code).toBe("mailbox_deleted");
+});
+
+test("mailbox deletion removes shared sent and received mail while preserving drafts and surviving replies", async ({ page, request }) => {
+  const scope = scopeName();
+  const adminRoot = `/api/admin/scopes/${scope}`;
+  await createScope(request, scope);
+  const coder = await registerAgent(request, scope, "coder");
+  const peer = await registerAgent(request, scope, "peer");
+  const parentResponse = await request.post(`${adminRoot}/mail`, {
+    headers: adminHeaders,
+    data: { to: ["coder", "peer"], subject: "Shared assignment", body: "Assignment to both agents." },
+  });
+  expect(parentResponse.status()).toBe(201);
+  const parent = await parentResponse.json() as Mail;
+  const coderResponse = await request.post(`/api/scopes/${scope}/mail`, {
+    headers: { authorization: `Bearer ${coder.token}` },
+    data: { to: ["user", "peer"], subject: "Coder update", body: "This mail must also disappear." },
+  });
+  expect(coderResponse.status()).toBe(201);
+  const coderMail = await coderResponse.json() as Mail;
+  const survivorResponse = await request.post(`/api/scopes/${scope}/mail`, {
+    headers: { authorization: `Bearer ${peer.token}` },
+    data: { to: ["user"], subject: "Peer follow-up", body: "My independent reply remains.\n  Keep its text.", reply_to: parent.id },
+  });
+  expect(survivorResponse.status()).toBe(201);
+  const survivor = await survivorResponse.json() as Mail;
+  await signIn(page, `/scopes/${scope}`);
+  await page.getByRole("button", { name: /^Peer follow-up/ }).click();
+  await page.getByRole("button", { name: `In reply to #${parent.id}`, exact: true }).click();
+  await expect(page.getByRole("region", { name: `Original mail #${parent.id}` })).toBeVisible();
+  const directory = page.getByRole("region", { name: "Mailbox directory" });
+  await directory.getByRole("button", { name: /^coder · #2/ }).click();
+  await page.getByRole("button", { name: /^Shared assignment/ }).click();
+  await page.getByRole("article").getByRole("button", { name: "Reply", exact: true }).click();
+  await page.getByLabel("Body", { exact: true }).fill("Draft to the deleted agent.\n  Preserve it.");
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Delete mailbox", exact: true }).click();
+  await expect(directory.getByRole("button", { name: /^coder · #2/ })).toHaveCount(0);
+  await expect(directory.getByRole("button", { name: /^user · #1/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: "Remove reply link" })).toHaveCount(0);
+  await expect(page.getByLabel("To", { exact: true })).toHaveValue("coder, peer");
+  await expect(page.getByLabel("Subject (optional)")).toHaveValue("Re: Shared assignment");
+  await expect(page.getByLabel("Body", { exact: true })).toHaveValue("Draft to the deleted agent.\n  Preserve it.");
+  await expect(page.getByRole("button", { name: /^Coder update/ })).toHaveCount(0);
+  await expect(directory.getByRole("button", { name: /^peer · #3 0 unread/ })).toBeVisible();
+  await page.getByRole("button", { name: /^Peer follow-up/ }).click();
+  const article = page.getByRole("article", { name: `Mail #${survivor.id}`, exact: true });
+  await expect(article.locator("pre")).toHaveText("My independent reply remains.\n  Keep its text.");
+  await expect(article.getByRole("button", { name: /^In reply to/ })).toHaveCount(0);
+  for (const id of [parent.id, coderMail.id]) {
+    expect((await request.get(`${adminRoot}/mail/${id}`, { headers: adminHeaders })).status()).toBe(404);
+  }
+  expect((await agentInbox(request, scope, peer)).items).toHaveLength(0);
+  const sent = await (await request.get(`${adminRoot}/mailboxes/user/sent`, { headers: adminHeaders })).json() as MailPage;
+  expect(sent.items).toHaveLength(0);
+  const counts = await (await request.get(adminRoot, { headers: adminHeaders })).json() as { mailbox_count: number; unread_count: number };
+  expect(counts).toMatchObject({ mailbox_count: 2, unread_count: 1 });
+  const sendResponse = page.waitForResponse((response) => response.url().endsWith(`${adminRoot}/mail`) && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Send mail", exact: true }).click();
+  expect((await sendResponse).status()).toBe(410);
+  await expect(page.getByRole("alert")).toHaveText("Mailbox 'coder' (#2) has been deleted.");
+  await expect(page.getByLabel("To", { exact: true })).toHaveValue("coder, peer");
+  await expect(page.getByLabel("Body", { exact: true })).toHaveValue("Draft to the deleted agent.\n  Preserve it.");
+  const numericSend = await request.post(`${adminRoot}/mail`, { headers: adminHeaders, data: { to: [coder.id], body: "No delivery" } });
+  expect(numericSend.status()).toBe(410);
+  expect((await numericSend.json()).error.code).toBe("mailbox_deleted");
+  expect((await request.post(`${adminRoot}/mail`, { headers: adminHeaders, data: { to: ["unknown-agent"], body: "No delivery" } })).status()).toBe(404);
 });

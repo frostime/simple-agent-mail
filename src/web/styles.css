@@ -153,6 +153,8 @@ dd { margin: 0; }
 .token-disclosure input { font-family: ui-monospace, Consolas, monospace; }
 .token-reset { display: grid; gap: 8px; margin-bottom: 20px; }
 .token-reset > button { justify-self: start; }
+button.danger { border-color: #a00; color: #a00; }
+button.danger:hover { background: #fff4f4; border-color: var(--accent); }
 @media (max-width: 1100px) {
   .app { grid-template-columns: 260px minmax(0, 1fr); }
   main { padding: 24px; }
@@ -174,6 +176,7 @@ dd { margin: 0; }
   .sidebar { padding: 24px 20px; border-right: 0; border-bottom: 1px solid #000; }
   .sidebar > h2 { margin-top: 24px; }
   main { padding: 24px 20px; }
+  .scope-header { flex-wrap: wrap; }
   .scope-header h1 { font-size: 27px; }
   .scope-form { margin-top: 24px; }
   .compose-addresses, .register-form { grid-template-columns: 1fr; }

@@ -25,7 +25,7 @@ export function MailboxToken({ disclosure, onDismiss }: { disclosure: TokenDiscl
         Save this token now and give it only to this agent. It is shown once and will not appear in the directory.
       </p>
       {disclosure.reset && (
-        <p><strong>The old token is now invalid.</strong> Update the agent’s saved token.</p>
+        <p><strong>The old token is now invalid.</strong> Give the agent the new token to remember and use.</p>
       )}
       <label>
         Mailbox token

@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Mail, Mailbox, MailPage, RegisteredMailbox } from "../../src/contracts/index.js";
 import { createApp } from "../../src/server/app.js";
-import { loadAdminToken } from "../../src/server/auth.js";
+import { hashToken, loadAdminToken } from "../../src/server/auth.js";
 import { openDatabase } from "../../src/server/storage/sqlite/database.js";
 
 const migrations = path.resolve("migrations");
@@ -17,6 +17,9 @@ let app: Awaited<ReturnType<typeof createApp>>;
 
 function post(url: string, payload: object, token?: string) {
   return app.inject({ method: "POST", url, payload, headers: token ? { authorization: `Bearer ${token}` } : {} });
+}
+function remove(url: string, token?: string) {
+  return app.inject({ method: "DELETE", url, headers: token ? { authorization: `Bearer ${token}` } : {} });
 }
 function get(url: string, token?: string) {
   return app.inject({ method: "GET", url, headers: token ? { authorization: `Bearer ${token}` } : {} });
@@ -61,7 +64,11 @@ describe("mailbox identity and workflow", () => {
     const reviewer = await register("reviewer");
     expect([coder.id, reviewer.id]).toEqual([2, 3]);
     expect(coder.token).not.toBe(reviewer.token);
-    expect(coder.token.length).toBeGreaterThanOrEqual(24);
+    expect(coder.token).toMatch(/^[A-Za-z0-9]{8}$/);
+    expect(coder.token).toMatch(/[A-Z]/);
+    expect(coder.token).toMatch(/[a-z]/);
+    expect(coder.token).toMatch(/[0-9]/);
+    expect(loadAdminToken(database).length).toBeGreaterThanOrEqual(24);
     const directory = await get(`${root}/mailboxes`);
     expect(directory.json().items).toEqual([
       expect.objectContaining({ id: 1, name: "user" }),
@@ -86,7 +93,9 @@ describe("mailbox identity and workflow", () => {
     expect((await get("/api/scopes/other/me", coder.token)).statusCode).toBe(401);
     const instructions = await get(`${root}/instructions`);
     expect(instructions.body).toContain(`${baseUrl}${root}/mailboxes`);
-    expect(instructions.body).toContain("Authorization: Bearer $MAIL_TOKEN");
+    expect(instructions.body).toContain("Authorization: Bearer YOUR_TOKEN");
+    expect(instructions.body).toContain("Remember the token, server URL, scope");
+    expect(instructions.body).not.toContain("Save the token");
     expect(instructions.body).toContain("Do not supply a from field");
   });
 
@@ -176,19 +185,152 @@ describe("mailbox identity and workflow", () => {
     expect(await inbox(coder, `?after=${ids[4]}`)).toEqual({ items: [], next_cursor: null, has_more: false });
   });
 
-  it("resets a lost token without changing mailbox identity or mail", async () => {
+  it("keeps an existing long token valid until reset without changing identity or mail", async () => {
     const coder = await register("coder");
+    // Represent a token issued before the short-token format was introduced.
+    coder.token = "ExistingLongAgentToken12345678901";
+    database.prepare("UPDATE mailboxes SET token_hash = ? WHERE scope = ? AND id = ?")
+      .run(hashToken(coder.token), coder.scope, coder.id);
+    expect((await get(`${root}/me`, coder.token)).statusCode).toBe(200);
     const mail = await sendAsUser({ to: [coder.id], body: "Keep this" });
     const reset = await post(`${adminRoot}/mailboxes/coder/token`, {}, adminToken);
     expect(reset.statusCode).toBe(200);
     const replacement = { ...coder, token: reset.json<{ token: string }>().token };
     expect(replacement.token).not.toBe(coder.token);
+    expect(replacement.token).toMatch(/^[A-Za-z0-9]{8}$/);
     expect((await get(`${root}/me`, coder.token)).statusCode).toBe(401);
     expect((await get(`${root}/me`, replacement.token)).json()).toMatchObject({ id: coder.id, name: coder.name });
     expect((await inbox(replacement)).items.map((item) => item.id)).toEqual([mail.id]);
     const directory = await get(`${adminRoot}/mailboxes`, adminToken);
     expect(directory.body).not.toContain(replacement.token);
     expect(directory.body).not.toContain("token_hash");
+  });
+
+  it("lets only the user delete whole mail while retaining its replies and other scopes", async () => {
+    const coder = await register("coder");
+    const reviewer = await register("reviewer");
+    const original = await send(coder, { to: [reviewer.id, "user"], body: "Delete this" });
+    const reply = await send(reviewer, { to: [coder.id], body: "Keep my reply", reply_to: original.id });
+    await createScope("other");
+    const other = await register("coder", "other");
+    const untouched = await send(other, { to: [1], body: "Other scope" });
+    const url = `${adminRoot}/mail/${original.id}`;
+    expect((await remove(url)).statusCode).toBe(401);
+    expect((await remove(url, coder.token)).statusCode).toBe(401);
+    expect((await remove(`${root}/mail/${original.id}`, coder.token)).statusCode).toBe(404);
+    expect((await remove(`/api/admin/scopes/other/mail/${original.id}`, adminToken)).statusCode).toBe(404);
+    expect((await get(`${root}/mail/${original.id}`, coder.token)).statusCode).toBe(200);
+    const deleted = await remove(url, adminToken);
+    expect(deleted.statusCode).toBe(204);
+    expect(deleted.body).toBe("");
+    expect((await get(`${root}/mail/${original.id}`, reviewer.token)).statusCode).toBe(404);
+    expect((await inbox(reviewer)).items).toEqual([]);
+    expect((await get(`${root}/mailboxes/coder/sent`, coder.token)).json<MailPage>().items).toEqual([]);
+    expect((await get(`${adminRoot}/mailboxes/user/inbox`, adminToken)).json<MailPage>().items).toEqual([]);
+    expect((await inbox(coder)).items).toEqual([{ ...reply, reply_to: null }]);
+    expect((await get(`${adminRoot}/mailboxes`, adminToken)).json<{ items: Mailbox[] }>().items.map((box) => box.unread_count)).toEqual([0, 1, 0]);
+    expect((await get(`/api/scopes/other/mail/${untouched.id}`, other.token)).json().body).toBe("Other scope");
+    expect((await remove(url, adminToken)).statusCode).toBe(404);
+  });
+
+  it("lets only the user delete a mailbox, removes its shared mail and retires its address", async () => {
+    const coder = await register("coder");
+    const reviewer = await register("reviewer");
+    const helper = await register("helper");
+    const outgoing = await send(coder, { to: [reviewer.id, "user"], body: "Sent by the deleted mailbox" });
+    const incoming = await send(reviewer, { to: [coder.id, "user"], body: "Received by the deleted mailbox" });
+    const survivingReply = await send(reviewer, { to: [1], body: "Keep this separate reply", reply_to: outgoing.id });
+    const untouched = await send(helper, { to: [reviewer.id], body: "Independent history" });
+    await createScope("other");
+    const other = await register("coder", "other");
+    const otherMail = await send(other, { to: [1], body: "Different scope" });
+    const url = `${adminRoot}/mailboxes/coder`;
+    expect((await remove(url)).statusCode).toBe(401);
+    expect((await remove(url, coder.token)).statusCode).toBe(401);
+    expect((await remove(`${root}/mailboxes/coder`, coder.token)).statusCode).toBe(404);
+    expect((await remove(`${adminRoot}/mailboxes/user`, adminToken)).statusCode).toBe(400);
+    expect((await remove(url, adminToken)).statusCode).toBe(204);
+    expect((await get(`${root}/me`, coder.token)).statusCode).toBe(401);
+    const directory = (await get(`${adminRoot}/mailboxes`, adminToken)).json<{ items: Mailbox[] }>().items;
+    expect(directory.map((mailbox) => mailbox.id)).toEqual([1, 3, 4]);
+    expect(directory.map((mailbox) => mailbox.unread_count)).toEqual([1, 1, 0]);
+    expect((await get(`${adminRoot}`, adminToken)).json().mailbox_count).toBe(3);
+    expect((await get(`${root}/mailboxes`)).json().items.map((mailbox: Mailbox) => mailbox.name)).toEqual(["user", "reviewer", "helper"]);
+    for (const id of [outgoing.id, incoming.id]) expect((await get(`${adminRoot}/mail/${id}`, adminToken)).statusCode).toBe(404);
+    expect((await get(`${adminRoot}/mail/${survivingReply.id}`, adminToken)).json()).toMatchObject({ body: "Keep this separate reply", reply_to: null });
+    expect((await inbox(reviewer)).items.map((mail) => mail.id)).toEqual([untouched.id]);
+    for (const address of ["coder", coder.id]) {
+      const failed = await post(`${root}/mail`, { to: [1, address], body: "Must not deliver" }, reviewer.token);
+      expect(failed.statusCode).toBe(410);
+      expect(failed.json().error).toEqual({ code: "mailbox_deleted", message: "Mailbox 'coder' (#2) has been deleted." });
+    }
+    expect((await post(`${adminRoot}/mail`, { to: [coder.id], body: "User cannot send to it either" }, adminToken)).statusCode).toBe(410);
+    expect((await post(`${root}/mailboxes`, { name: "coder" })).statusCode).toBe(410);
+    expect((await post(`${adminRoot}/mailboxes/coder/token`, {}, adminToken)).statusCode).toBe(410);
+    expect((await get(`${adminRoot}/mailboxes/coder/inbox`, adminToken)).statusCode).toBe(410);
+    expect((await remove(url, adminToken)).statusCode).toBe(410);
+    expect((await get(`${adminRoot}/mail`, adminToken)).json<MailPage>().items.map((mail) => mail.id)).toEqual([survivingReply.id, untouched.id]);
+    expect((await get("/api/scopes/other/me", other.token)).statusCode).toBe(200);
+    expect((await get(`/api/scopes/other/mail/${otherMail.id}`, other.token)).json().body).toBe("Different scope");
+  });
+
+  it("remembers deleted empty-mailbox addresses after restart and never reuses their IDs", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "agent-mail-retired-"));
+    const filename = path.join(directory, "mail.sqlite");
+    await app.close();
+    database.close();
+    try {
+      database = openDatabase(filename, migrations);
+      app = await createApp({ database, publicBaseUrl: baseUrl, adminToken });
+      await createScope("project");
+      const coder = await register("coder");
+      expect((await remove(`${adminRoot}/mailboxes/${coder.id}`, adminToken)).statusCode).toBe(204);
+      const replacement = await register("replacement");
+      expect(replacement.id).toBe(3);
+      await app.close();
+      database.close();
+      database = openDatabase(filename, migrations);
+      app = await createApp({ database, publicBaseUrl: baseUrl, adminToken });
+      for (const address of ["coder", coder.id]) {
+        expect((await post(`${root}/mail`, { to: [address], body: "Still retired" }, replacement.token)).statusCode).toBe(410);
+      }
+      expect((await post(`${root}/mail`, { to: ["unknown"], body: "Never existed" }, replacement.token)).statusCode).toBe(404);
+      expect((await post(`${root}/mailboxes`, { name: "coder" })).statusCode).toBe(410);
+      expect((await get(`${root}/me`, coder.token)).statusCode).toBe(401);
+      expect((await remove(adminRoot, adminToken)).statusCode).toBe(204);
+      await createScope("project");
+      expect((await register("coder")).id).toBe(2);
+    } finally {
+      await app.close();
+      database.close();
+      rmSync(directory, { recursive: true, force: true });
+      database = openDatabase(":memory:", migrations);
+      app = await createApp({ database, publicBaseUrl: baseUrl, adminToken });
+    }
+  });
+
+  it("lets only the user delete a scope and removes mailboxes, mail and tokens only there", async () => {
+    const coder = await register("coder");
+    const reviewer = await register("reviewer");
+    const original = await send(coder, { to: [reviewer.id], body: "Parent" });
+    await send(reviewer, { to: [coder.id], body: "Reply", reply_to: original.id });
+    await createScope("other");
+    const other = await register("coder", "other");
+    const untouched = await send(other, { to: [1], body: "Keep this scope" });
+    expect((await remove(adminRoot)).statusCode).toBe(401);
+    expect((await remove(adminRoot, coder.token)).statusCode).toBe(401);
+    expect((await remove(root, coder.token)).statusCode).toBe(404);
+    expect((await remove(adminRoot, adminToken)).statusCode).toBe(204);
+    expect((await get("/api/admin/scopes", adminToken)).json().items.map((scope: { name: string }) => scope.name)).toEqual(["other"]);
+    for (const suffix of ["mailboxes", "instructions", "me", `mail/${original.id}`]) {
+      expect((await get(`${root}/${suffix}`, coder.token)).statusCode).toBe(404);
+    }
+    expect((await post(`${root}/mail`, { to: [1], body: "No longer a scope" }, coder.token)).statusCode).toBe(404);
+    expect((await get(`/api/scopes/other/mail/${untouched.id}`, other.token)).json().body).toBe("Keep this scope");
+    await createScope("project");
+    expect((await register("coder")).id).toBe(2);
+    expect((await get(`${root}/me`, coder.token)).statusCode).toBe(401);
+    expect((await get(`${adminRoot}/mail`, adminToken)).json<MailPage>().items).toEqual([]);
   });
 
   it("reports malformed JSON and unknown API routes as request errors", async () => {

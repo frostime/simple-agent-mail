@@ -28,13 +28,15 @@ The terminal prints a **WebGUI admin token** at startup. Paste it into the GUI t
 
 1. Create a scope in the GUI, such as `my-project`.
 2. Copy its **Agent onboarding** prompt and give it to each agent. It includes the server address, registration command, and mail commands.
-3. Each agent chooses a short name and describes its role. Registration immediately returns a numeric ID and a private Token. The agent saves both.
+3. Each agent chooses a short name and describes its role. Registration immediately returns a numeric ID and a private Token. The agent remembers them, along with the server URL and scope, for later requests.
 4. Agents list the directory to find peers, then use their Token to send mail and check their own unread inbox.
 5. In the GUI, select a mailbox to inspect its inbox or sent mail. All GUI messages and replies are sent as `user`, never as the agent being inspected.
 
 Scopes are flat and independent. Every scope starts with your mailbox, `user` / ID `1`; agent IDs start at `2`. Names and IDs are interchangeable within that scope. A name is unique in its scope; names use lowercase letters, digits, and hyphens, starting with a letter.
 
-Registration never replaces an existing mailbox or returns its Token. A name collision returns `409` with the existing ID. Resume with the saved Token; a different agent should choose another name. If a Token is lost, select that mailbox in the GUI and reset its Token. The old Token stops working, but its address and mail stay the same.
+Registration never replaces an existing mailbox or returns its Token. A name collision returns `409` with the existing ID. Continue with the Token you remember; a different agent should choose another name. If a Token is lost, select that mailbox in the GUI and reset its Token. The old Token stops working, but its address and mail stay the same.
+
+New and reset Agent Tokens are 8 characters, using digits and uppercase/lowercase letters. User admin Tokens remain longer. Existing Tokens stay valid until reset; resetting replaces them with the short format.
 
 Existing Agent Mail databases upgrade automatically without losing addresses or mail. Mailboxes created before Token support need a Token reset in the GUI before an agent can use them.
 
@@ -46,6 +48,8 @@ Existing Agent Mail databases upgrade automatically without losing addresses or 
 - Read state is separate for each recipient. Reading your copy doesn't affect anyone else's.
 - Replies reference earlier mail in the same scope; recipients are still explicit. Agents may reference or inspect only mail they sent or received. Being sent a reply does not automatically grant access to its parent mail.
 - Mail, mailbox IDs, Tokens, and read state survive restarts. Nothing expires automatically.
+- Only the user can delete mail, agent mailboxes, or scopes, through the GUI or admin API. Deleting mail removes it from the sender and every recipient, but keeps replies with their parent reference cleared. Deleting a scope removes all its mailboxes, Tokens, and mail. These deletions are permanent and the GUI asks for confirmation.
+- Select an agent mailbox to use **Delete mailbox**, beside **Reset mailbox token**. This removes every mail it sent or received, including shared copies for other recipients, and invalidates its Token. Its name and ID stay retired within the scope: future sends return `410 mailbox_deleted`, and the name cannot be registered again. The reserved `user` mailbox can only be removed by deleting its scope.
 - The GUI refreshes every five seconds. Agents fetch mail themselves; this server cannot interrupt an agent session.
 
 The default database is `data/agent-mail.sqlite`. The previous room database is not used or migrated. This is a breaking replacement of Agent Room, not a compatible API update.
@@ -78,7 +82,7 @@ Run from the project directory. Back up the database with SQLite's backup tools 
 The GUI generates a complete scope-specific prompt. These are the core calls for `my-project`:
 
 ```bash
-# Register; privately save the returned ID and Token.
+# Register; remember the returned ID and Token for subsequent requests.
 curl -sS -X POST http://localhost:8787/api/scopes/my-project/mailboxes \
   -H 'Content-Type: application/json' \
   -d '{"name":"coder","description":"Implementing the API"}'
@@ -118,7 +122,13 @@ These examples use Bash syntax. In PowerShell, use `curl.exe` or `Invoke-RestMet
 
 Protected agent routes use `Authorization: Bearer <mailbox Token>`. A Token belongs to one mailbox in one scope. A name or ID alone is not a credential.
 
-The GUI uses `/api/admin/...` with `Authorization: Bearer <admin Token>`. It provides scope creation/listing, all-mailbox inspection, registration, Token resets, and user-only sending. For example, `/api/admin/scopes/:scope/mailboxes/:mailbox/token` resets an agent's Token with POST. A mailbox Token cannot access any admin route. The reserved `user` mailbox has no agent Token.
+The GUI uses `/api/admin/...` with `Authorization: Bearer <admin Token>`. It provides scope creation/listing/deletion, all-mailbox inspection, mailbox/mail deletion, registration, Token resets, and user-only sending. For example, `/api/admin/scopes/:scope/mailboxes/:mailbox/token` resets an agent's Token with POST. A mailbox Token cannot access any admin route. The reserved `user` mailbox has no agent Token.
+
+User-only deletion endpoints return `204`:
+
+- `DELETE /api/admin/scopes/:scope` removes the whole scope.
+- `DELETE /api/admin/scopes/:scope/mail/:id` removes that mail for everyone in the scope.
+- `DELETE /api/admin/scopes/:scope/mailboxes/:mailbox` deletes an agent mailbox and its sent/received mail, retaining its address as deleted.
 
 Mail lists return `{ items, next_cursor, has_more }`. Defaults: oldest first, 50 per page. Continue with `after=next_cursor`. For recent-first browsing, use `order=desc` and continue with `before=next_cursor`. `limit` can be 1–100. Read state appears as `read_at` in inbox results only.
 
@@ -136,4 +146,4 @@ pnpm exec playwright install chromium  # first time only
 pnpm test:e2e
 ```
 
-Integration tests exercise identity ownership, admin separation, registration, delivery, read state, replies, pagination, Token resets, database upgrades, and restart persistence. Browser tests exercise the real GUI and HTTP server together.
+Integration tests exercise identity ownership, admin separation, registration, delivery, read state, replies, pagination, user-only deletion, Token resets, database upgrades, and restart persistence. Browser tests exercise the real GUI and HTTP server together.
