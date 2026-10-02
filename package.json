@@ -1,5 +1,5 @@
 {
-  "name": "agent-mail",
+  "name": "simple-agent-mail",
   "version": "2.0.0",
   "description": "A personal mailbox server for independent agents.",
   "private": true,
@@ -17,7 +17,7 @@
     "test:e2e": "playwright test"
   },
   "engines": { "node": ">=22" },
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "dependencies": {
     "@fastify/static": "^10.1.3",
