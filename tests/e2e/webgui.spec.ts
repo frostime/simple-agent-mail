@@ -25,11 +25,17 @@ async function registerAgent(request: APIRequestContext, scope: string, name: st
 }
 
 async function agentInbox(request: APIRequestContext, scope: string, agent: RegisteredMailbox) {
-  const response = await request.get(`/api/scopes/${scope}/mailboxes/${agent.id}/inbox?unread=true&limit=100`, {
+  const response = await request.get(`/api/scopes/${scope}/me/inbox?unread=true&limit=100`, {
     headers: { authorization: `Bearer ${agent.token}` },
   });
   expect(response.status()).toBe(200);
   return await response.json() as MailPage;
+}
+
+function tokenFromInvite(url: string) {
+  const match = new URL(url, "http://127.0.0.1:19787").pathname.match(/\/m\/[^/]+\/([^/]+)$/);
+  if (!match) throw new Error(`Not a mailbox invitation: ${url}`);
+  return decodeURIComponent(match[1]!);
 }
 
 test("admin sign-in validates credentials, remembers login, and discards unauthorized cache", async ({ page, request }) => {
@@ -131,44 +137,43 @@ test("onboard an agent, exchange identity-bound mail, and mark read only explici
   expect(sent.items[0]!.reply_to).toBe(reply.id);
 });
 
-test("registration reveals tokens once, reset invalidates old token, and failed sends preserve drafts", async ({ page, request }) => {
+test("registration creates a private invitation, reset invalidates the old link, and failed sends preserve drafts", async ({ page, request }) => {
   const scope = scopeName();
   await createScope(request, scope);
   await signIn(page, `/scopes/${scope}`);
   await page.getByLabel("Mailbox name", { exact: true }).fill("helper");
   await page.getByRole("button", { name: "Register mailbox", exact: true }).click();
-  const disclosure = page.getByRole("region", { name: "Mailbox token", exact: true });
-  await expect(disclosure).toBeVisible();
-  const oldToken = await disclosure.getByLabel("Mailbox token", { exact: true }).inputValue();
-  expect(oldToken.length).toBe(8);
-  expect(/^[A-Za-z0-9]{8}$/.test(oldToken)).toBe(true);
-  expect((await request.get(`/api/scopes/${scope}/mailboxes/helper/inbox`, { headers: { authorization: `Bearer ${oldToken}` } })).status()).toBe(200);
-  await disclosure.getByRole("button", { name: "Copy mailbox token" }).click();
-  await expect(disclosure.getByRole("status")).toBeVisible();
-  await disclosure.getByRole("button", { name: "I saved the token" }).click();
-  await expect(disclosure).toHaveCount(0);
+  const invitation = page.getByRole("region", { name: "Private invitation", exact: true });
+  await expect(invitation).toBeVisible();
+  const oldUrl = await invitation.getByLabel("Private invitation link", { exact: true }).inputValue();
+  const oldToken = tokenFromInvite(oldUrl);
+  expect(oldToken).toMatch(/^[a-z0-9]{5}$/);
+  expect((await request.get(`/api/scopes/${scope}/me/inbox`, { headers: { authorization: `Bearer ${oldToken}` } })).status()).toBe(200);
+  await invitation.getByRole("button", { name: "Copy private invitation" }).click();
+  await expect(invitation.getByRole("status")).toBeVisible();
   const directory = page.getByRole("region", { name: "Mailbox directory" });
   expect((await directory.textContent())?.includes(oldToken)).toBe(false);
   await directory.getByRole("button", { name: /^helper · #2/ }).click();
-  await page.getByRole("button", { name: "Reset mailbox token", exact: true }).click();
-  await expect(disclosure.getByText(/old token is now invalid/i)).toBeVisible();
-  const replacement = await disclosure.getByLabel("Mailbox token", { exact: true }).inputValue();
+  await invitation.getByRole("button", { name: "Reset invitation", exact: true }).click();
+  await expect(invitation.getByText(/old link no longer works/i)).toBeVisible();
+  await expect(invitation.getByLabel("Private invitation link", { exact: true })).not.toHaveValue(oldUrl);
+  const replacementUrl = await invitation.getByLabel("Private invitation link", { exact: true }).inputValue();
+  const replacement = tokenFromInvite(replacementUrl);
   expect(replacement === oldToken).toBe(false);
-  expect(/^[A-Za-z0-9]{8}$/.test(replacement)).toBe(true);
-  expect((await request.get(`/api/scopes/${scope}/mailboxes/helper/inbox`, { headers: { authorization: `Bearer ${oldToken}` } })).status()).toBe(401);
-  expect((await request.get(`/api/scopes/${scope}/mailboxes/helper/inbox`, { headers: { authorization: `Bearer ${replacement}` } })).status()).toBe(200);
-  await disclosure.getByRole("button", { name: "I saved the token" }).click();
+  expect(replacement).toMatch(/^[a-z0-9]{5}$/);
+  expect((await request.get(`/api/scopes/${scope}/me/inbox`, { headers: { authorization: `Bearer ${oldToken}` } })).status()).toBe(401);
+  expect((await request.get(`/api/scopes/${scope}/me/inbox`, { headers: { authorization: `Bearer ${replacement}` } })).status()).toBe(200);
   await page.getByLabel("Mailbox name", { exact: true }).fill("helper");
   await page.getByRole("button", { name: "Register mailbox", exact: true }).click();
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(page.getByLabel("Mailbox name", { exact: true })).toHaveValue("helper");
   await page.getByLabel("Mailbox name", { exact: true }).fill("other");
   await page.getByRole("button", { name: "Register mailbox", exact: true }).click();
-  await expect(disclosure).toBeVisible();
+  await expect(invitation).toContainText("Private invitation for other");
   await page.getByRole("link", { name: "Agent Mail", exact: true }).click();
-  await expect(disclosure).toHaveCount(0);
+  await expect(invitation).toHaveCount(0);
   await page.getByRole("navigation", { name: "Scopes" }).getByRole("link", { name: new RegExp(scope) }).click();
-  await expect(disclosure).toHaveCount(0);
+  await expect(invitation).toHaveCount(0);
   await directory.getByRole("button", { name: /^helper · #2/ }).click();
   await page.getByLabel("To", { exact: true }).fill("missing-agent");
   await page.getByLabel("Body", { exact: true }).fill("Draft should survive.\n<script>plain text</script>");
@@ -182,12 +187,12 @@ test("registration reveals tokens once, reset invalidates old token, and failed 
   const sent = await (await request.get(`/api/admin/scopes/${scope}/mailboxes/user/sent?order=desc`, { headers: adminHeaders })).json() as MailPage;
   expect(sent.items[0]!.from).toEqual({ id: 1, name: "user" });
   expect(sent.items[0]!.body).toBe("Draft should survive.\n<script>plain text</script>");
-  await page.getByRole("button", { name: "Reset mailbox token", exact: true }).click();
-  await expect(disclosure).toBeVisible();
+  await invitation.getByRole("button", { name: "Reset invitation", exact: true }).click();
+  await expect(invitation.getByText(/old link no longer works/i)).toBeVisible();
   await page.getByRole("button", { name: "Log out", exact: true }).click();
-  await expect(disclosure).toHaveCount(0);
+  await expect(invitation).toHaveCount(0);
   await signIn(page, `/scopes/${scope}`);
-  await expect(disclosure).toHaveCount(0);
+  await expect(invitation).toHaveCount(0);
 });
 
 test("load older mail beyond the recent page without marking it read", async ({ page, request }) => {
@@ -389,19 +394,19 @@ test("admin deletion is permanent for all recipients, preserves replies and draf
   }
 });
 
-test("delete an empty agent mailbox with confirmation, error recovery, and token dismissal", async ({ page, request }) => {
+test("delete an empty agent mailbox with confirmation, error recovery, and invitation dismissal", async ({ page, request }) => {
   const scope = scopeName();
   const adminRoot = `/api/admin/scopes/${scope}`;
   await createScope(request, scope);
   await signIn(page, `/scopes/${scope}`);
   await expect(page.getByRole("button", { name: "Delete mailbox", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Reset mailbox token", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Reset invitation", exact: true })).toHaveCount(0);
   expect((await request.delete(`${adminRoot}/mailboxes/1`, { headers: adminHeaders })).status()).toBe(400);
   await page.getByLabel("Mailbox name", { exact: true }).fill("empty-agent");
   await page.getByRole("button", { name: "Register mailbox", exact: true }).click();
-  const disclosure = page.getByRole("region", { name: "Mailbox token", exact: true });
-  await expect(disclosure).toBeVisible();
-  const token = await disclosure.getByLabel("Mailbox token", { exact: true }).inputValue();
+  const invitation = page.getByRole("region", { name: "Private invitation", exact: true });
+  await expect(invitation).toBeVisible();
+  const token = tokenFromInvite(await invitation.getByLabel("Private invitation link", { exact: true }).inputValue());
   const agentHeaders = { authorization: `Bearer ${token}` };
   expect((await request.delete(`${adminRoot}/mailboxes/2`, { headers: agentHeaders })).status()).toBe(401);
   expect((await request.delete(`/api/scopes/${scope}/mailboxes/2`, { headers: agentHeaders })).status()).toBe(404);
@@ -416,7 +421,7 @@ test("delete an empty agent mailbox with confirmation, error recovery, and token
   });
   await page.getByRole("button", { name: "Delete mailbox", exact: true }).click();
   await expect(directory.getByRole("button", { name: /^empty-agent · #2/ })).toBeVisible();
-  await expect(disclosure).toBeVisible();
+  await expect(invitation).toBeVisible();
   await page.route(`**/api/admin/scopes/${scope}/mailboxes/2`, async (route) => {
     if (route.request().method() === "DELETE") {
       await route.fulfill({ status: 503, json: { error: { code: "unavailable", message: "Mailbox deletion temporarily unavailable" } } });
@@ -433,10 +438,10 @@ test("delete an empty agent mailbox with confirmation, error recovery, and token
   await page.getByRole("button", { name: "Delete mailbox", exact: true }).click();
   await expect(directory.getByRole("button", { name: /^empty-agent · #2/ })).toHaveCount(0);
   await expect(directory.getByRole("button", { name: /^user · #1/ })).toHaveAttribute("aria-pressed", "true");
-  await expect(disclosure).toHaveCount(0);
+  await expect(invitation).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Delete mailbox", exact: true })).toHaveCount(0);
   await expect(page.getByRole("alert")).toHaveCount(0);
-  expect((await request.get(`/api/scopes/${scope}/mailboxes/2/inbox`, { headers: agentHeaders })).status()).toBe(401);
+  expect((await request.get(`/api/scopes/${scope}/me/inbox`, { headers: agentHeaders })).status()).toBe(401);
   const recreation = await request.post(`/api/scopes/${scope}/mailboxes`, { data: { name: "empty-agent" } });
   expect(recreation.status()).toBe(410);
   expect((await recreation.json()).error.code).toBe("mailbox_deleted");

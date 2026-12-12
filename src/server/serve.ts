@@ -1,38 +1,58 @@
+import { randomUUID } from "node:crypto";
 import { createApp } from "./app.js";
-import { loadAdminToken } from "./auth.js";
+import { loadAdminToken, requireAdmin } from "./auth.js";
 import { loadConfig, type ServeOptions } from "./bootstrap/config.js";
+import { readRunningService, removeRunningService, writeRunningService } from "./bootstrap/service-state.js";
 import { openDatabase } from "./storage/sqlite/database.js";
 
-/** Open the database, start the HTTP server, print the access banner. */
-export async function serve(options: ServeOptions = {}): Promise<void> {
-  const config = loadConfig(options);
-  const database = openDatabase(config.databasePath, config.migrationsDirectory);
-  const adminToken = loadAdminToken(database, config.adminToken);
-  const app = await createApp({
-    database,
-    adminToken,
-    publicBaseUrl: config.publicBaseUrl,
-    webRoot: config.webRoot,
-    logger: true,
-  });
-  try {
-    await app.listen({ host: config.host, port: config.port });
-  } catch (error) {
+export async function serve(options: ServeOptions = {}, daemon = false): Promise<void> {
+  const { host, port, publicBaseUrl, databasePath, migrationsDirectory, webRoot, adminToken: configured } = loadConfig(options);
+  const database = openDatabase(databasePath, migrationsDirectory);
+  const adminToken = loadAdminToken(database, configured);
+  const app = await createApp({ database, adminToken, publicBaseUrl, webRoot, logger: true });
+  const instanceId = randomUUID();
+
+  let closing = false;
+  async function close() {
+    if (closing) return;
+    closing = true;
+    await app.close();
     database.close();
+    if (daemon) removeRunningService(instanceId);
+  }
+
+  if (daemon) {
+    // SIGTERM kills a Windows process without running cleanup. Ask this exact
+    // instance to close instead, after it has returned the stop response.
+    app.route({
+      method: ["GET", "POST"], url: "/api/internal/instance", schema: { hide: true },
+      handler: async (request, reply) => {
+        requireAdmin(request.headers.authorization, instanceId);
+        if (request.method === "POST") reply.raw.once("finish", () => void close());
+        return { pid: process.pid };
+      },
+    });
+  }
+
+  try {
+    await app.listen({ host, port });
+    if (daemon) {
+      const record = { pid: process.pid, instanceId, config: { host, port, publicBaseUrl, databasePath } };
+      writeRunningService(record);
+      process.send!(record);
+    } else {
+      if (readRunningService()) console.warn("A background service is registered; leaving its service state unchanged.");
+      console.log(`sam is running at ${publicBaseUrl}`);
+      console.log(`Database: ${databasePath}`);
+      console.log(`Admin Token (GUI sign-in): ${adminToken}`);
+    }
+  } catch (error) {
+    await close();
     if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") {
-      console.error(`Port ${config.port} is already in use. Stop the other server or pass another --port.`);
-      process.exitCode = 1;
-      return;
+      throw new Error(`Port ${port} is already in use. Stop the other server or pass another --port.`);
     }
     throw error;
   }
-  console.log(`sam is running at ${config.publicBaseUrl}`);
-  console.log(`Database: ${config.databasePath}`);
-  console.log(`Admin Token (GUI sign-in): ${adminToken}`);
-  const close = async () => {
-    await app.close();
-    database.close();
-  };
   process.once("SIGINT", () => void close());
   process.once("SIGTERM", () => void close());
 }

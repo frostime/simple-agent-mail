@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Mail, Mailbox, MailPage, RegisteredMailbox } from "../../src/contracts/index.js";
 import { createApp } from "../../src/server/app.js";
-import { hashToken, loadAdminToken } from "../../src/server/auth.js";
+import { loadAdminToken } from "../../src/server/auth.js";
 import { openDatabase } from "../../src/server/storage/sqlite/database.js";
 
 const migrations = path.resolve("migrations");
@@ -33,7 +33,7 @@ async function register(name: string, scope = "project") {
   return response.json<RegisteredMailbox>();
 }
 async function inbox(box: RegisteredMailbox, query = "") {
-  const response = await get(`/api/scopes/${box.scope}/mailboxes/${box.id}/inbox${query}`, box.token);
+  const response = await get(`/api/scopes/${box.scope}/me/inbox${query}`, box.token);
   expect(response.statusCode).toBe(200);
   return response.json<MailPage>();
 }
@@ -64,10 +64,7 @@ describe("mailbox identity and workflow", () => {
     const reviewer = await register("reviewer");
     expect([coder.id, reviewer.id]).toEqual([2, 3]);
     expect(coder.token).not.toBe(reviewer.token);
-    expect(coder.token).toMatch(/^[A-Za-z0-9]{8}$/);
-    expect(coder.token).toMatch(/[A-Z]/);
-    expect(coder.token).toMatch(/[a-z]/);
-    expect(coder.token).toMatch(/[0-9]/);
+    expect(coder.token).toMatch(/^[2-9][a-z0-9]{4}$/);
     expect(loadAdminToken(database).length).toBeGreaterThanOrEqual(24);
     const directory = await get(`${root}/mailboxes`);
     expect(directory.json().items).toEqual([
@@ -81,7 +78,7 @@ describe("mailbox identity and workflow", () => {
     expect(directory.body).not.toContain(coder.token);
     const own = (await get(`${root}/me`, coder.token)).json<Mailbox>();
     expect(own).toMatchObject({ id: 2, name: "coder", unread_count: 0 });
-    expect(Object.keys(own)).not.toContain("token_hash");
+    expect(Object.keys(own)).not.toContain("token");
     const duplicate = await post(`${root}/mailboxes`, { name: "coder" });
     expect(duplicate.statusCode).toBe(409);
     expect(duplicate.json().error.message).toContain("ID 2");
@@ -94,8 +91,8 @@ describe("mailbox identity and workflow", () => {
     const instructions = await get(`${root}/instructions`);
     expect(instructions.body).toContain(`${baseUrl}${root}/mailboxes`);
     expect(instructions.body).toContain("Authorization: Bearer YOUR_TOKEN");
-    expect(instructions.body).toContain("Remember the token, server URL, scope");
-    expect(instructions.body).not.toContain("Save the token");
+    expect(instructions.body).toContain(`${baseUrl}/join/project`);
+    expect(instructions.body).toContain("Daily work");
     expect(instructions.body).toContain("Do not supply a from field");
   });
 
@@ -130,19 +127,18 @@ describe("mailbox identity and workflow", () => {
     expect(mail.body).toBe("  Details\n<not-html>  ");
     expect((await inbox(reviewer, "?unread=true")).items).toEqual([{ ...mail, read_at: null }]);
     expect((await inbox(reviewer, "?unread=true")).items).toHaveLength(1);
-    for (const suffix of ["inbox", "sent"]) {
-      expect((await get(`${root}/mailboxes/reviewer/${suffix}`, coder.token)).statusCode).toBe(403);
-    }
-    expect((await post(`${root}/mailboxes/reviewer/read`, { mail_ids: [mail.id] }, coder.token)).statusCode).toBe(403);
+    expect((await get(`${root}/me/inbox`, coder.token)).json().items).toEqual([]);
+    expect((await post(`${root}/me/read`, { mail_ids: [mail.id] }, coder.token)).statusCode).toBe(404);
+    expect((await get(adminRoot, adminToken)).json()).toMatchObject({ unread_count: 2, user_unread_count: 1 });
     expect((await get(`${root}/mail/${mail.id}`, observer.token)).statusCode).toBe(403);
     expect((await get(`${root}/mail/${mail.id}`, coder.token)).json().body).toBe(mail.body);
     expect((await get(`${root}/mail/${mail.id}`, reviewer.token)).json().body).toBe(mail.body);
-    expect((await get(`${root}/mailboxes/coder/sent`, coder.token)).json<MailPage>().items).toEqual([mail]);
-    expect((await post(`${root}/mailboxes/reviewer/read`, { mail_ids: [mail.id] }, reviewer.token)).json()).toEqual({ marked: 1 });
+    expect((await get(`${root}/me/sent`, coder.token)).json<MailPage>().items).toEqual([mail]);
+    expect((await post(`${root}/me/read`, { mail_ids: [mail.id] }, reviewer.token)).json()).toEqual({ marked: 1 });
     expect((await inbox(reviewer, "?unread=true")).items).toHaveLength(0);
     expect((await inbox(reviewer)).items[0].read_at).toEqual(expect.any(String));
     expect((await get(`${adminRoot}/mailboxes/user/inbox?unread=true`, adminToken)).json<MailPage>().items).toHaveLength(1);
-    expect((await post(`${root}/mailboxes/reviewer/read`, { mail_ids: [mail.id] }, reviewer.token)).json()).toEqual({ marked: 0 });
+    expect((await post(`${root}/me/read`, { mail_ids: [mail.id] }, reviewer.token)).json()).toEqual({ marked: 0 });
   });
 
   it("limits reply references to accessible mail and rejects partial sends or read batches", async () => {
@@ -162,10 +158,46 @@ describe("mailbox identity and workflow", () => {
     expect((await post("/api/scopes/other/mail", { to: [1], body: "Wrong scope", reply_to: original.id }, other.token)).statusCode).toBe(404);
     expect((await post(`${root}/mail`, { to: [reviewer.id, "missing"], body: "Should not deliver" }, coder.token)).statusCode).toBe(404);
     expect((await inbox(reviewer)).items.map((mail) => mail.id)).toEqual([original.id]);
-    expect((await post(`${root}/mailboxes/reviewer/read`, { mail_ids: [original.id, reply.id] }, reviewer.token)).statusCode).toBe(404);
+    expect((await post(`${root}/me/read`, { mail_ids: [original.id, reply.id] }, reviewer.token)).statusCode).toBe(404);
     expect((await inbox(reviewer, "?unread=true")).items).toHaveLength(1);
     expect((await post(`${root}/mail`, { to: [], body: "No recipients" }, coder.token)).statusCode).toBe(400);
     expect((await post(`${root}/mail`, { to: [1], body: " \n " }, coder.token)).statusCode).toBe(400);
+  });
+
+  it("infers reply recipients and filters the conversation per viewer even after deleting its root", async () => {
+    const a = await register("alice");
+    const b = await register("bob");
+    const c = await register("carol");
+    const original = await send(a, { to: [b.id, c.id], subject: "Review", body: "Please check" });
+    const replyUrl = `${root}/mail/${original.id}/reply`;
+    const direct = (await post(replyUrl, { body: "Private answer" }, b.token)).json<Mail>();
+    expect(direct).toMatchObject({ to: [{ id: a.id }], subject: "Re: Review", reply_to: original.id });
+    expect((await inbox(b, "?unread=true")).items).toEqual([]);
+    expect((await inbox(c, "?unread=true")).items).toHaveLength(1);
+    const all = (await post(replyUrl, { body: "Shared answer", reply_all: true }, c.token)).json<Mail>();
+    expect(all.to.map((peer) => peer.id)).toEqual([a.id, b.id]);
+    const thread = (id: number, token: string) => get(`${root}/mail/${id}/thread`, token);
+    expect((await thread(direct.id, c.token)).statusCode).toBe(403);
+    expect((await post(`${root}/mail/${direct.id}/reply`, { body: "Not mine" }, c.token)).statusCode).toBe(403);
+    expect((await thread(all.id, c.token)).json().items.map((m: Mail) => m.id)).toEqual([original.id, all.id]);
+    expect((await thread(direct.id, a.token)).json().items.map((m: Mail) => m.id)).toEqual([original.id, direct.id, all.id]);
+    await remove(`${adminRoot}/mail/${original.id}`, adminToken);
+    expect((await thread(all.id, b.token)).json().items.map((m: Mail) => m.id)).toEqual([direct.id, all.id]);
+  });
+
+  it("waits only for this mailbox and leaves both pending and newly arrived mail unread", async () => {
+    const box = await register("listener");
+    const other = await register("other");
+    const wait = () => get(`${root}/me/wait?seconds=2`, box.token).then((response) => response.json<MailPage>());
+    const waiting = wait();
+    await sendAsUser({ to: [other.id], body: "Unrelated" });
+    const mail = await sendAsUser({ to: [box.id], body: "Wake up" });
+    expect((await waiting).items).toEqual([mail]);
+    expect((await wait()).items).toEqual([mail]);
+    expect((await inbox(box, "?unread=true")).items).toEqual([mail]);
+    await post(`${root}/me/read`, { mail_ids: [mail.id] }, box.token);
+    expect((await get(`${root}/me/wait?seconds=1`, box.token)).json().items).toEqual([]);
+    expect((await get(`${root}/me/wait?seconds=301`, box.token)).statusCode).toBe(400);
   });
 
   it("paginates authenticated inbox polling and recent history", async () => {
@@ -177,7 +209,7 @@ describe("mailbox identity and workflow", () => {
     expect(first.has_more).toBe(true);
     const second = await inbox(coder, `?unread=true&limit=2&after=${first.next_cursor}`);
     expect(second.items.map((mail) => mail.id)).toEqual(ids.slice(2, 4));
-    await post(`${root}/mailboxes/coder/read`, { mail_ids: ids.slice(0, 4) }, coder.token);
+    await post(`${root}/me/read`, { mail_ids: ids.slice(0, 4) }, coder.token);
     expect((await inbox(coder, "?unread=true")).items.map((mail) => mail.id)).toEqual([ids[4]]);
     const newest = await inbox(coder, "?order=desc&limit=2");
     expect(newest.items.map((mail) => mail.id)).toEqual([ids[4], ids[3]]);
@@ -185,25 +217,25 @@ describe("mailbox identity and workflow", () => {
     expect(await inbox(coder, `?after=${ids[4]}`)).toEqual({ items: [], next_cursor: null, has_more: false });
   });
 
-  it("keeps an existing long token valid until reset without changing identity or mail", async () => {
+  it("only lets the user reissue a private invitation, and revokes it on reset without losing mail", async () => {
     const coder = await register("coder");
-    // Represent a token issued before the short-token format was introduced.
-    coder.token = "ExistingLongAgentToken12345678901";
-    database.prepare("UPDATE mailboxes SET token_hash = ? WHERE scope = ? AND id = ?")
-      .run(hashToken(coder.token), coder.scope, coder.id);
-    expect((await get(`${root}/me`, coder.token)).statusCode).toBe(200);
+    const invite = adminRoot + "/mailboxes/coder/invite";
+    expect((await get(invite, coder.token)).statusCode).toBe(401);
+    expect((await get(invite, adminToken)).json()).toEqual({ url: baseUrl + "/m/project/" + coder.token });
+    expect((await get(adminRoot + "/mailboxes/user/invite", adminToken)).statusCode).toBe(400);
+    expect((await get(root + "/instructions")).body).not.toContain(coder.token);
     const mail = await sendAsUser({ to: [coder.id], body: "Keep this" });
     const reset = await post(`${adminRoot}/mailboxes/coder/token`, {}, adminToken);
     expect(reset.statusCode).toBe(200);
     const replacement = { ...coder, token: reset.json<{ token: string }>().token };
     expect(replacement.token).not.toBe(coder.token);
-    expect(replacement.token).toMatch(/^[A-Za-z0-9]{8}$/);
+    expect((await get(invite, adminToken)).json()).toEqual({ url: baseUrl + "/m/project/" + replacement.token });
     expect((await get(`${root}/me`, coder.token)).statusCode).toBe(401);
     expect((await get(`${root}/me`, replacement.token)).json()).toMatchObject({ id: coder.id, name: coder.name });
     expect((await inbox(replacement)).items.map((item) => item.id)).toEqual([mail.id]);
     const directory = await get(`${adminRoot}/mailboxes`, adminToken);
     expect(directory.body).not.toContain(replacement.token);
-    expect(directory.body).not.toContain("token_hash");
+    expect(directory.body).not.toContain("token");
   });
 
   it("lets only the user delete whole mail while retaining its replies and other scopes", async () => {
@@ -225,7 +257,7 @@ describe("mailbox identity and workflow", () => {
     expect(deleted.body).toBe("");
     expect((await get(`${root}/mail/${original.id}`, reviewer.token)).statusCode).toBe(404);
     expect((await inbox(reviewer)).items).toEqual([]);
-    expect((await get(`${root}/mailboxes/coder/sent`, coder.token)).json<MailPage>().items).toEqual([]);
+    expect((await get(`${root}/me/sent`, coder.token)).json<MailPage>().items).toEqual([]);
     expect((await get(`${adminRoot}/mailboxes/user/inbox`, adminToken)).json<MailPage>().items).toEqual([]);
     expect((await inbox(coder)).items).toEqual([{ ...reply, reply_to: null }]);
     expect((await get(`${adminRoot}/mailboxes`, adminToken)).json<{ items: Mailbox[] }>().items.map((box) => box.unread_count)).toEqual([0, 1, 0]);
@@ -363,7 +395,7 @@ describe("mailbox identity and workflow", () => {
       const reset = await post(`${adminRoot}/mailboxes/coder/token`, {}, adminToken);
       const coder = { ...(await get(`${adminRoot}/mailboxes`, adminToken)).json<{ items: Mailbox[] }>().items[1]!, token: reset.json().token };
       const reply = await send(coder, { to: [1], body: "Done", reply_to: 7 });
-      await post(`${root}/mailboxes/coder/read`, { mail_ids: [7] }, coder.token);
+      await post(`${root}/me/read`, { mail_ids: [7] }, coder.token);
       const reviewer = await register("reviewer");
       expect(reviewer.id).toBe(3);
       await app.close();

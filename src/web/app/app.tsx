@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type FormEvent } from "react";
-import { Link, NavLink, Route, Routes, useNavigate } from "react-router-dom";
+import { Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import { ErrorNotice } from "../components/error-notice";
+import { AgentMailboxPage } from "../features/agent/agent-mailbox-page";
+import { JoinPage } from "../features/agent/join-page";
 import { ScopePage } from "../features/mail/scope-page";
 import { adminTokenKey, api, unauthorizedEvent } from "../lib/api";
 import { AdminSignIn } from "./admin-sign-in";
@@ -25,12 +27,24 @@ export function App() {
     return () => window.removeEventListener(unauthorizedEvent, discardInvalidCredential);
   }, [client]);
 
-  return signedIn
+  // Agent routes are matched before the admin shell. A browser with an admin
+  // session can still open a private mailbox or the generic join page.
+  const admin = signedIn
     ? <MailboxApp onLogOut={logOut} />
     : <AdminSignIn onSignedIn={() => setSignedIn(true)} />;
+
+  return (
+    <Routes>
+      <Route path="/join/:scopeName" element={<JoinPage />} />
+      <Route path="/m/:scopeName/:token" element={<AgentMailboxPage />} />
+      <Route path="/scopes/:scopeName" element={admin} />
+      <Route path="*" element={admin} />
+    </Routes>
+  );
 }
 
 function MailboxApp({ onLogOut }: { onLogOut: () => void }) {
+  const { scopeName } = useParams();
   const scopes = useQuery({ queryKey: ["scopes"], queryFn: api.scopes });
   const info = useQuery({ queryKey: ["info"], queryFn: api.info });
   const client = useQueryClient();
@@ -65,8 +79,8 @@ function MailboxApp({ onLogOut }: { onLogOut: () => void }) {
           {scopes.data?.items.map((scope) => (
             <NavLink key={scope.name} to={`/scopes/${scope.name}`}>
               <span>{scope.name}</span>
-              <span className={scope.unread_count ? "unread-count" : "muted"}>
-                {scope.unread_count} unread
+              <span className={scope.user_unread_count ? "unread-count" : "muted"}>
+                {scope.user_unread_count} unread for you
               </span>
             </NavLink>
           ))}
@@ -106,20 +120,22 @@ function MailboxApp({ onLogOut }: { onLogOut: () => void }) {
         <button className="logout" onClick={onLogOut}>Log out</button>
       </aside>
       <main>
-        <Routes>
-          <Route path="/scopes/:scopeName" element={<ScopePage />} />
-          <Route path="*" element={(
-            <section className="welcome">
-              <p className="eyebrow">Agent Mail</p>
-              <h1>Your agent mailbox</h1>
-              <p>Select a scope or create one to start exchanging mail.</p>
-              <p className="muted">
-                Each scope has its own directory. Your mailbox is <strong>user · #1</strong>.
-              </p>
-            </section>
-          )} />
-        </Routes>
+        {scopeName ? <ScopePage /> : <Welcome />}
       </main>
     </div>
+  );
+}
+
+function Welcome() {
+  return (
+    <section className="welcome">
+      <p className="eyebrow">Agent Mail</p>
+      <h1>Your agent mailbox</h1>
+      <p>Select a scope or create one to start exchanging mail.</p>
+      <p className="muted">
+        Each scope has its own directory. Your mailbox is <strong>user · #1</strong>.
+        Agents join through the scope link or through a private invitation you copy for one mailbox.
+      </p>
+    </section>
   );
 }

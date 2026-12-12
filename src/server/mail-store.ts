@@ -1,8 +1,9 @@
+import { EventEmitter } from "node:events";
 import type {
   Address, CreateScope, DirectoryMailbox, Mail, Mailbox, MailboxRef, MailPage, MailQuery,
-  RegisteredMailbox, RegisterMailbox, Scope, SendMail,
+  RegisteredMailbox, RegisterMailbox, Reply, Scope, SendMail,
 } from "../contracts/index.js";
-import { hashToken, newMailboxToken } from "./auth.js";
+import { newMailboxToken } from "./auth.js";
 import { ApiError } from "./core.js";
 import type { SqliteDatabase } from "./storage/sqlite/database.js";
 
@@ -21,7 +22,8 @@ interface MailRow {
 const scopeSelect = `
   SELECT s.*,
     (SELECT COUNT(*) FROM mailboxes b WHERE b.scope = s.name AND b.deleted_at IS NULL) AS mailbox_count,
-    (SELECT COUNT(*) FROM deliveries d WHERE d.scope = s.name AND d.read_at IS NULL) AS unread_count
+    (SELECT COUNT(*) FROM deliveries d WHERE d.scope = s.name AND d.read_at IS NULL) AS unread_count,
+    (SELECT COUNT(*) FROM deliveries d WHERE d.scope = s.name AND d.mailbox_id = 1 AND d.read_at IS NULL) AS user_unread_count
   FROM scopes s`;
 const mailboxSelect = `
   SELECT b.scope, b.id, b.name, b.description, b.created_at,
@@ -36,6 +38,8 @@ function deletedMailboxError(mailbox: MailboxRef): ApiError {
 
 // SQLite owns mail and recipient read state. HTTP and the GUI share these operations.
 export class MailStore {
+  private readonly deliveries = new EventEmitter();
+
   constructor(private readonly database: SqliteDatabase) {}
 
   listScopes(): Scope[] {
@@ -94,8 +98,8 @@ export class MailStore {
 
   authenticateMailbox(scope: string, token: string): Mailbox {
     const actualScope = this.getScope(scope).name;
-    const mailbox = this.database.prepare(mailboxSelect + " WHERE b.scope = ? AND b.token_hash = ? AND b.deleted_at IS NULL")
-      .get(actualScope, hashToken(token)) as Mailbox | undefined;
+    const mailbox = this.database.prepare(mailboxSelect + " WHERE b.scope = ? AND b.token = ? AND b.deleted_at IS NULL")
+      .get(actualScope, token) as Mailbox | undefined;
     if (!mailbox) throw new ApiError(401, "invalid_mailbox_token", "The mailbox token is invalid for this scope.");
     return mailbox;
   }
@@ -110,17 +114,33 @@ export class MailStore {
         ))`).all(mailbox.scope, mailbox.id, mailbox.id) as { id: number }[];
       for (const message of mail) this.deleteMail(mailbox.scope, message.id);
       // Retain the address so future sends report deletion and IDs/names stay retired.
-      this.database.prepare("UPDATE mailboxes SET deleted_at = ?, token_hash = NULL WHERE scope = ? AND id = ?")
+      this.database.prepare("UPDATE mailboxes SET deleted_at = ?, token = NULL WHERE scope = ? AND id = ?")
         .run(new Date().toISOString(), mailbox.scope, mailbox.id);
     })();
+  }
+
+  private issueToken(): string {
+    const taken = this.database.prepare("SELECT 1 FROM mailboxes WHERE token = ?");
+    let token = newMailboxToken();
+    while (taken.get(token)) token = newMailboxToken();
+    return token;
+  }
+
+  invitationToken(scope: string, address: Address): string {
+    const mailbox = this.getMailbox(scope, address);
+    if (mailbox.id === 1) throw new ApiError(400, "user_mailbox", "The user mailbox has no agent invitation.");
+    const { token } = this.database.prepare("SELECT token FROM mailboxes WHERE scope = ? AND id = ?")
+      .get(mailbox.scope, mailbox.id) as { token: string | null };
+    if (!token) throw new ApiError(409, "reset_required", "Reset this mailbox token to create its first invitation.");
+    return token;
   }
 
   resetMailboxToken(scope: string, address: Address): string {
     const mailbox = this.getMailbox(scope, address);
     if (mailbox.id === 1) throw new ApiError(400, "user_mailbox", "The user mailbox is managed through the WebGUI, not an agent token.");
-    const token = newMailboxToken();
-    this.database.prepare("UPDATE mailboxes SET token_hash = ? WHERE scope = ? AND id = ?")
-      .run(hashToken(token), mailbox.scope, mailbox.id);
+    const token = this.issueToken();
+    this.database.prepare("UPDATE mailboxes SET token = ? WHERE scope = ? AND id = ?")
+      .run(token, mailbox.scope, mailbox.id);
     return token;
   }
 
@@ -131,13 +151,13 @@ export class MailStore {
         .get(actualScope, body.name) as (MailboxRef & { deleted_at: string | null }) | undefined;
       if (existing) {
         if (existing.deleted_at !== null) throw deletedMailboxError(existing);
-        throw new ApiError(409, "mailbox_exists", `Mailbox '${body.name}' already exists with ID ${existing.id}. Resume with your token, choose another name, or ask the user to reset your token.`);
+        throw new ApiError(409, "mailbox_exists", `Mailbox '${body.name}' already exists with ID ${existing.id}. Choose another name. Only use this mailbox if the user explicitly gives you its private invitation.`);
       }
       const { id } = this.database.prepare("SELECT COALESCE(MAX(id), 0) + 1 AS id FROM mailboxes WHERE scope = ?")
         .get(actualScope) as { id: number };
-      const token = newMailboxToken();
-      this.database.prepare("INSERT INTO mailboxes(scope, id, name, description, created_at, token_hash) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(actualScope, id, body.name, body.description ?? "", new Date().toISOString(), hashToken(token));
+      const token = this.issueToken();
+      this.database.prepare("INSERT INTO mailboxes(scope, id, name, description, created_at, token) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(actualScope, id, body.name, body.description ?? "", new Date().toISOString(), token);
       return { ...this.getMailbox(actualScope, id), token };
     })();
   }
@@ -145,21 +165,65 @@ export class MailStore {
   sendMail(scope: string, senderId: number, body: SendMail): Mail {
     const actualScope = this.getScope(scope).name;
     if (!body.body.trim()) throw new ApiError(400, "empty_body", "Mail body must not be blank.");
-    return this.database.transaction(() => {
+    const mail = this.database.transaction(() => {
       const sender = this.getMailbox(actualScope, senderId);
       const recipients = new Map(body.to.map((address) => {
         const mailbox = this.getMailbox(actualScope, address);
         return [mailbox.id, mailbox] as const;
       }));
-      if (body.reply_to !== undefined) this.getMail(actualScope, body.reply_to);
+      if (body.reply_to !== undefined) this.getMail(actualScope, body.reply_to, sender.id === 1 ? undefined : sender.id);
       const result = this.database.prepare(`
-        INSERT INTO mail(scope, sender_id, subject, body, reply_to, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
-        .run(actualScope, sender.id, body.subject ?? "", body.body, body.reply_to ?? null, new Date().toISOString());
+        INSERT INTO mail(scope, sender_id, subject, body, reply_to, created_at, thread_root)
+        VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(thread_root, id) FROM mail WHERE id = ?))`)
+        .run(actualScope, sender.id, body.subject ?? "", body.body, body.reply_to ?? null, new Date().toISOString(), body.reply_to ?? null);
       const id = Number(result.lastInsertRowid);
       const deliver = this.database.prepare("INSERT INTO deliveries(scope, mail_id, mailbox_id) VALUES (?, ?, ?)");
       for (const recipient of recipients.values()) deliver.run(actualScope, id, recipient.id);
       return this.getMail(actualScope, id);
     })();
+    for (const recipient of mail.to) this.deliveries.emit(`${mail.scope}:${recipient.id}`);
+    return mail;
+  }
+
+  reply(sender: Mailbox, id: number, input: Reply): Mail {
+    const parent = this.getMail(sender.scope, id, sender.id);
+    const participants = input.reply_all || parent.from.id === sender.id ? [parent.from, ...parent.to] : [parent.from];
+    const others = participants.filter((peer) => peer.id !== sender.id);
+    const subject = parent.subject && !/^re:/i.test(parent.subject) ? "Re: " + parent.subject : parent.subject;
+    const reply = this.sendMail(sender.scope, sender.id, {
+      to: others.length ? others.map((peer) => peer.id) : [sender.id],
+      subject, body: input.body, reply_to: id,
+    });
+    if (parent.to.some((peer) => peer.id === sender.id)) this.markRead(sender.scope, sender.id, [id]);
+    return reply;
+  }
+
+  thread(viewer: Mailbox, id: number): Mail[] {
+    this.getMail(viewer.scope, id, viewer.id);
+    const rows = this.database.prepare(`
+      SELECT m.*, sender.name AS sender_name, d.read_at ${mailFrom}
+      LEFT JOIN deliveries d ON d.mail_id = m.id AND d.mailbox_id = ?
+      WHERE m.scope = ? AND (m.sender_id = ? OR d.mail_id IS NOT NULL)
+        AND COALESCE(m.thread_root, m.id) = (SELECT COALESCE(thread_root, id) FROM mail WHERE id = ?)
+      ORDER BY m.id`).all(viewer.id, viewer.scope, viewer.id, id) as MailRow[];
+    return rows.map((row) => this.toMail(row));
+  }
+
+  // The unread check and listener registration happen in the same synchronous turn.
+  async waitForMail(owner: Mailbox, seconds: number, signal: AbortSignal): Promise<void> {
+    if (owner.unread_count || signal.aborted) return;
+    const key = `${owner.scope}:${owner.id}`;
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", finish);
+        this.deliveries.off(key, finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, seconds * 1000);
+      signal.addEventListener("abort", finish);
+      this.deliveries.once(key, finish);
+    });
   }
 
   getMail(scope: string, id: number, viewerId?: number): Mail {
