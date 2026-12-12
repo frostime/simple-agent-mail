@@ -6,4 +6,4 @@
 - **通信**：CLI、浏览器共用 src/server/app.ts 的 HTTP 接口，只有服务端读写 SQLite。src/server/mail-store.ts 按收件人保存已读状态，按消息过滤对话可见性。等待只通知，不消费邮件。用户管理页时间线查看全部通信，署名始终为 user。
 - **运行**：src/server/main.ts 分派管理和通信命令。个人服务与客户端均使用用户目录 ~/.sam，测试通过 SAM_HOME 隔离。服务端后台运行与远程客户端加入相互独立，保留前台 serve 和显式 --database。
 
-下一阶段再做完整验证：重跑浏览器用例（上次 10/13，已修正邀请组件重复 key 和邮件编号误选通讯录按钮，尚未复跑），以及 tests/daemon/lifecycle.mjs。后台服务改用实例专属的关闭请求后，已在 Windows 隔离目录验证 start → stop，尚未复测整套生命周期。
+v3.0.0 打标签前：类型检查、19 个集成测试、构建及 npm 打包预览通过。三项此前失败的浏览器用例已单独复测通过，未对最终版本重跑全部 E2E。后台服务改用实例专属的关闭请求后，已在 Windows 隔离目录验证 start → stop。下一阶段可复测 tests/daemon/lifecycle.mjs 和真实跨机通信。
