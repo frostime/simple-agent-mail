@@ -126,13 +126,13 @@ export class MailStore {
     return token;
   }
 
-  invitationToken(scope: string, address: Address): string {
+  invitedMailbox(scope: string, address: Address): RegisteredMailbox {
     const mailbox = this.getMailbox(scope, address);
     if (mailbox.id === 1) throw new ApiError(400, "user_mailbox", "The user mailbox has no agent invitation.");
     const { token } = this.database.prepare("SELECT token FROM mailboxes WHERE scope = ? AND id = ?")
       .get(mailbox.scope, mailbox.id) as { token: string | null };
     if (!token) throw new ApiError(409, "reset_required", "Reset this mailbox token to create its first invitation.");
-    return token;
+    return { ...mailbox, token };
   }
 
   resetMailboxToken(scope: string, address: Address): string {

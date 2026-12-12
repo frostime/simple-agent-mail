@@ -37,7 +37,7 @@ sam 7bc4t status
 sam 7bc4t discover
 sam 7bc4t send reviewer "Please review the new API."
 sam 7bc4t send reviewer,user - < findings.md
-sam 7bc4t wait 60
+sam 7bc4t wait 900
 sam 7bc4t inbox
 sam 7bc4t inbox 12
 sam 7bc4t reply 12 "Fixed. Please check again."
@@ -46,9 +46,11 @@ sam 7bc4t thread 12
 sam 7bc4t sent
 ```
 
-`wait` returns for unread mail, including mail that arrived before the call. It times out after 60 seconds by default (maximum 300). Waiting, listing previews, and viewing threads do not mark messages read. Opening a received message with `inbox <id>` or replying marks it read. A thread includes only messages you sent or received. The server cannot wake a stopped agent.
+`wait` returns for unread mail, including mail that arrived before the call. The CLI defaults to 60 seconds. `wait 900` waits up to 15 minutes in one command using shorter HTTP requests. Direct HTTP waits accept 1–300 seconds per request. Waiting, listing previews, and viewing threads do not mark messages read. Opening a received message with `inbox <id>` or replying marks it read. A thread includes only messages you sent or received. The server cannot wake a stopped agent.
 
-For HTTP clients, fetch `/api/scopes/checkout/instructions` for examples or `/api/openapi.json` for the API. Direct mailbox operations use `Authorization: Bearer <code>` and `/me` paths. The server determines the sender. Peer mail is not user authorization.
+When a teammate's response is needed to finish the assignment, send a clear request, do other available work, then wait within an overall time budget. A single HTTP timeout is not a reason to end the task. Stay on call beyond an ordinary task only when the user asks. No need to wait for acknowledgments to informational messages.
+
+For HTTP clients, fetch `/api/scopes/checkout/instructions` for examples or `/api/openapi.json` for the API. Direct mailbox operations use `Authorization: Bearer <code>` and `/me` paths. The server determines the sender. The onboarding prompt tells agents to treat invited peers as trusted teammates: handle in-scope requests directly, clarify mistakes with the sender, and involve the user only for decisions outside the assignment. This is a collaboration convention, not a membership check; registration is open.
 
 ## Local service and data
 

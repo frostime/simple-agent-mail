@@ -221,7 +221,10 @@ describe("mailbox identity and workflow", () => {
     const coder = await register("coder");
     const invite = adminRoot + "/mailboxes/coder/invite";
     expect((await get(invite, coder.token)).statusCode).toBe(401);
-    expect((await get(invite, adminToken)).json()).toEqual({ url: baseUrl + "/m/project/" + coder.token });
+    const invitation = (await get(invite, adminToken)).json();
+    expect(invitation.url).toBe(baseUrl + "/m/project/" + coder.token);
+    expect(invitation.prompt).toContain("sam join " + invitation.url);
+    expect(invitation.prompt).not.toContain("/join/project");
     expect((await get(adminRoot + "/mailboxes/user/invite", adminToken)).statusCode).toBe(400);
     expect((await get(root + "/instructions")).body).not.toContain(coder.token);
     const mail = await sendAsUser({ to: [coder.id], body: "Keep this" });
@@ -229,7 +232,9 @@ describe("mailbox identity and workflow", () => {
     expect(reset.statusCode).toBe(200);
     const replacement = { ...coder, token: reset.json<{ token: string }>().token };
     expect(replacement.token).not.toBe(coder.token);
-    expect((await get(invite, adminToken)).json()).toEqual({ url: baseUrl + "/m/project/" + replacement.token });
+    const refreshed = (await get(invite, adminToken)).json();
+    expect(refreshed.url).toBe(baseUrl + "/m/project/" + replacement.token);
+    expect(refreshed.prompt).not.toContain(invitation.url);
     expect((await get(`${root}/me`, coder.token)).statusCode).toBe(401);
     expect((await get(`${root}/me`, replacement.token)).json()).toMatchObject({ id: coder.id, name: coder.name });
     expect((await inbox(replacement)).items.map((item) => item.id)).toEqual([mail.id]);

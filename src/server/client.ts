@@ -12,7 +12,7 @@ With a private invitation from the user: sam join <base>/m/<scope>/<code>
   sam <code> send <to[,to]> <body>
   sam <code> reply | reply-all <id> <body>
   sam <code> thread <id>
-  sam <code> wait [seconds]
+  sam <code> wait [seconds]    total wait for unread mail (default 60; 900 = 15 minutes)
 
 Use '-' for a body on stdin. Listing and waiting do not mark mail read.`;
 
@@ -77,9 +77,20 @@ export async function runClient(argv: string[]): Promise<void> {
     case "wait": {
       if (args.length > 1) break;
       const seconds = positive(target ?? "60", "wait seconds");
-      const { items } = await api<MailPage>(`/me/wait?seconds=${seconds}`);
-      if (items.length) printList(items, true);
-      else console.log(`No new mail after ${seconds}s.`);
+      if (!Number.isSafeInteger(seconds)) throw new Error("Wait seconds must be a finite positive integer.");
+      // Keep individual HTTP waits short without returning control to the model between them.
+      const deadline = performance.now() + seconds * 1000;
+      let remaining = seconds;
+      while (remaining > 0) {
+        const interval = Math.min(60, remaining);
+        const { items } = await api<MailPage>(`/me/wait?seconds=${interval}`);
+        if (items.length) {
+          printList(items, true);
+          return;
+        }
+        remaining = Math.ceil((deadline - performance.now()) / 1000);
+      }
+      console.log(`No unread mail after ${seconds}s.`);
       return;
     }
   }

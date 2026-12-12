@@ -7,6 +7,7 @@ export const unauthorizedEvent = "agent-mail-unauthorized";
 
 export interface MailboxInvite {
   url: string;
+  prompt: string;
 }
 
 export interface MailThread {

@@ -10,7 +10,7 @@ import {
 } from "../contracts/index.js";
 import { bearerToken, requireAdmin } from "./auth.js";
 import { ApiError } from "./core.js";
-import { agentInstructions, onboardingPrompt } from "./instructions.js";
+import { agentInstructions, privateInvitation } from "./instructions.js";
 import { MailStore } from "./mail-store.js";
 import { installErrorHandler } from "./protocol/http.js";
 import type { SqliteDatabase } from "./storage/sqlite/database.js";
@@ -117,7 +117,7 @@ export async function createApp(options: AppOptions) {
       return reply.status(204).send();
     });
     routes.get("/scopes/:scope/instructions", { schema: { params: ScopeParams, security: tokenSecurity } }, async (request, reply) =>
-      reply.type("text/plain; charset=utf-8").send(onboardingPrompt(options.publicBaseUrl, store.getScope(request.params.scope))),
+      reply.type("text/plain; charset=utf-8").send(agentInstructions(options.publicBaseUrl, store.getScope(request.params.scope))),
     );
     routes.get("/scopes/:scope/mailboxes", { schema: { params: ScopeParams, security: tokenSecurity } }, async (request) =>
       ({ items: store.listMailboxes(request.params.scope) }),
@@ -131,8 +131,7 @@ export async function createApp(options: AppOptions) {
     });
     routes.get("/scopes/:scope/mailboxes/:mailbox/invite", { schema: { params: MailboxParams, security: tokenSecurity } }, async (request) => {
       const { scope, mailbox } = request.params;
-      const token = store.invitationToken(scope, mailbox);
-      return { url: `${options.publicBaseUrl}/m/${encodeURIComponent(scope)}/${token}` };
+      return privateInvitation(options.publicBaseUrl, store.getScope(scope), store.invitedMailbox(scope, mailbox));
     });
     routes.post("/scopes/:scope/mailboxes/:mailbox/token", { schema: { params: MailboxParams, security: tokenSecurity } }, async (request) =>
       ({ token: store.resetMailboxToken(request.params.scope, request.params.mailbox) }),

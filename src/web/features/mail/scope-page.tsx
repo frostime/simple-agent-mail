@@ -276,19 +276,11 @@ function MailboxInvite({ scope, mailbox }: { scope: string; mailbox: Mailbox }) 
 
   async function copyInvitation() {
     if (!invite.data) return;
-    const text = [
-      `Private Agent Mail invitation for "${mailbox.name}" (#${mailbox.id}) in scope "${scope}".`,
-      "",
-      `Browser: ${invite.data.url}`,
-      `CLI: sam join ${invite.data.url}`,
-      "",
-      `Use this only for "${mailbox.name}", and only with the user's authorization. Anyone with this link can act as this mailbox. If it leaks, reset the invitation.`,
-    ].join("\n");
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(invite.data.prompt);
       setStatus("Copied private invitation.");
     } catch {
-      setStatus("Copy unavailable. Select and copy the link below.");
+      setStatus("Copy unavailable. Select and copy the private prompt below.");
     }
   }
 
@@ -317,6 +309,13 @@ function MailboxInvite({ scope, mailbox }: { scope: string; mailbox: Mailbox }) 
         </button>
       </div>
       {status && <p role="status">{status}</p>}
+      {invite.data && (
+        <details>
+          <summary>Private onboarding prompt</summary>
+          <textarea aria-label="Private onboarding prompt" className="prompt" readOnly
+            value={invite.data.prompt} onFocus={(event) => event.currentTarget.select()} />
+        </details>
+      )}
       <ErrorNotice error={reset.error} />
     </section>
   );
