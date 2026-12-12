@@ -2,23 +2,10 @@ import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto
 import { ApiError } from "./core.js";
 import type { SqliteDatabase } from "./storage/sqlite/database.js";
 
+// Start with a digit so a private CLI identity never doubles as a command or mailbox name.
 export function newMailboxToken(): string {
-  const digits = "0123456789";
-  const uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-  const lowercase = "abcdefghijklmnopqrstuvwxyz";
-  const alphabet = digits + uppercase + lowercase;
-  const pick = (characters: string) => characters[randomInt(characters.length)]!;
-  const characters = [pick(digits), pick(uppercase), pick(lowercase)];
-  while (characters.length < 8) characters.push(pick(alphabet));
-  for (let index = characters.length - 1; index > 0; index--) {
-    const other = randomInt(index + 1);
-    [characters[index], characters[other]] = [characters[other]!, characters[index]!];
-  }
-  return characters.join("");
-}
-
-export function hashToken(token: string): string {
-  return createHash("sha256").update(token).digest("hex");
+  const alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+  return String(randomInt(2, 10)) + Array.from({ length: 4 }, () => alphabet[randomInt(alphabet.length)]).join("");
 }
 
 export function bearerToken(authorization: string | undefined): string {
@@ -28,15 +15,15 @@ export function bearerToken(authorization: string | undefined): string {
 }
 
 export function requireAdmin(authorization: string | undefined, adminToken: string): void {
-  const supplied = Buffer.from(hashToken(bearerToken(authorization)), "hex");
-  const expected = Buffer.from(hashToken(adminToken), "hex");
+  const supplied = createHash("sha256").update(bearerToken(authorization)).digest();
+  const expected = createHash("sha256").update(adminToken).digest();
   if (!timingSafeEqual(supplied, expected)) {
     throw new ApiError(401, "invalid_admin_token", "The admin token is invalid.");
   }
 }
 
 // Keep the generated admin token so the user can retrieve it from the terminal
-// after restarting. Agent tokens are stored only as hashes and reset if lost.
+// after restarting.
 export function loadAdminToken(database: SqliteDatabase, configuredToken?: string): string {
   const saved = database.prepare("SELECT value FROM server_settings WHERE name = 'admin_token'")
     .get() as { value: string } | undefined;

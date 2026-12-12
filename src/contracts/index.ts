@@ -18,6 +18,12 @@ export const SendMailSchema = Type.Object({
   body: Type.String({ minLength: 1 }),
   reply_to: Type.Optional(Type.Integer({ minimum: 1 })),
 }, { additionalProperties: false });
+export const ReplySchema = Type.Object({
+  body: Type.String({ minLength: 1 }),
+  reply_all: Type.Optional(Type.Boolean()),
+}, { additionalProperties: false });
+export type Reply = Static<typeof ReplySchema>;
+
 export const MarkReadSchema = Type.Object({
   mail_ids: Type.Array(Type.Integer({ minimum: 1 }), { minItems: 1, uniqueItems: true }),
 });
@@ -34,6 +40,7 @@ export interface Scope {
   description: string;
   created_at: string;
   mailbox_count: number;
+  user_unread_count: number;
   unread_count: number;
 }
 export interface MailboxRef {

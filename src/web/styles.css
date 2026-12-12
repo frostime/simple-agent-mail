@@ -182,3 +182,65 @@ button.danger:hover { background: #fff4f4; border-color: var(--accent); }
   .compose-addresses, .register-form { grid-template-columns: 1fr; }
   .copy-status { display: block; margin: 8px 0 0; }
 }
+
+/* Agent mailbox and admin scope additions */
+.scope-views { margin: 20px 0 0; }
+.scope-unread { margin-top: 8px; margin-bottom: 0; }
+.agent-identity {
+  margin-top: 28px;
+  padding: 16px 0;
+  border-top: 1px solid #000;
+  border-bottom: 1px solid var(--line);
+}
+.agent-identity h1 { font-size: 27px; letter-spacing: -1px; margin-bottom: 6px; }
+.agent-identity p { margin-bottom: 0; }
+.discover { margin-top: 28px; }
+.discover > h2 { margin-bottom: 12px; font-size: 13px; letter-spacing: 1px; text-transform: uppercase; }
+.discover .mailbox-list { margin-bottom: 12px; }
+.agent-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 20px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid #000;
+}
+.agent-header h2 { margin-bottom: 6px; letter-spacing: -1px; }
+.agent-header p { margin-bottom: 0; }
+.thread { margin-top: 24px; }
+.thread-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+  padding-top: 20px;
+  border-top: 1px solid #000;
+}
+.thread-header h3 { margin-bottom: 6px; }
+.thread-header p { margin-bottom: 0; }
+.thread-message { padding: 18px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.thread-message > header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; margin-bottom: 4px; }
+.thread-message > header time { font-size: 13px; }
+.thread-message > .muted { margin-bottom: 0; }
+.thread-message .mail-body { margin: 14px 0 0; }
+.thread-message .unread-count { font-size: 13px; }
+.agent-reply { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
+.agent-reply > .actions { margin-bottom: 0; }
+.agent-compose { margin-top: 28px; }
+.invite { overflow-wrap: anywhere; }
+.invite input { font-family: ui-monospace, Consolas, monospace; font-size: 14px; }
+.mailbox-actions { display: flex; justify-content: flex-start; margin-bottom: 20px; }
+.timeline { min-width: 0; }
+.timeline > .muted { margin-bottom: 20px; }
+.timeline .mail-list { margin-top: 16px; }
+.timeline-message { margin-top: 12px; }
+.agent-loading { max-width: 540px; margin: 8vh auto; }
+.join-page h1 { overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .agent-header, .thread-header { flex-wrap: wrap; }
+  .thread-header { flex-direction: column; }
+  .invite .actions { flex-direction: column; align-items: stretch; }
+  .invite .actions button { width: 100%; }
+}

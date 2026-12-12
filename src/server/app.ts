@@ -6,11 +6,11 @@ import Fastify from "fastify";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  CreateScopeSchema, MailQuerySchema, MarkReadSchema, RegisterMailboxSchema, SendMailSchema,
+  CreateScopeSchema, MailQuerySchema, MarkReadSchema, RegisterMailboxSchema, ReplySchema, SendMailSchema,
 } from "../contracts/index.js";
 import { bearerToken, requireAdmin } from "./auth.js";
 import { ApiError } from "./core.js";
-import { agentInstructions } from "./instructions.js";
+import { agentInstructions, privateInvitation } from "./instructions.js";
 import { MailStore } from "./mail-store.js";
 import { installErrorHandler } from "./protocol/http.js";
 import type { SqliteDatabase } from "./storage/sqlite/database.js";
@@ -31,28 +31,27 @@ const tokenSecurity = [{ bearer: [] }];
 export async function createApp(options: AppOptions) {
   const app = Fastify({
     logger: options.logger ?? false,
+    // Private invitation URLs are mailbox credentials, not log entries.
+    logController: new Fastify.LogController({ disableRequestLogging: true }),
     ajv: { customOptions: { removeAdditional: false } },
   }).withTypeProvider<TypeBoxTypeProvider>();
   const store = new MailStore(options.database);
   installErrorHandler(app);
   await app.register(swagger, { openapi: {
-    info: { title: "Agent Mail", version: "2.0.0" },
+    info: { title: "Agent Mail", version: "3.0.0" },
     servers: [{ url: options.publicBaseUrl }],
     components: { securitySchemes: { bearer: { type: "http", scheme: "bearer" } } },
   } });
 
-  const instructions = (scope: string) => agentInstructions(options.publicBaseUrl, store.getScope(scope).name);
-  function ownMailbox(scope: string, address: string, authorization: string | undefined) {
-    const owner = store.authenticateMailbox(scope, bearerToken(authorization));
-    const target = store.getMailbox(scope, address);
-    if (owner.id !== target.id) throw new ApiError(403, "mailbox_forbidden", "You can only access your own mailbox.");
-    return owner;
-  }
+  const shutdown = new AbortController();
+  app.addHook("preClose", async () => shutdown.abort());
+  const owner = (scope: string, authorization: string | undefined) =>
+    store.authenticateMailbox(scope, bearerToken(authorization));
 
   app.get("/api/info", async () => ({ name: "Agent Mail", public_base_url: options.publicBaseUrl }));
   app.get("/api/openapi.json", async () => app.swagger());
   app.get("/api/scopes/:scope/instructions", { schema: { params: ScopeParams } }, async (request, reply) =>
-    reply.type("text/plain; charset=utf-8").send(instructions(request.params.scope)),
+    reply.type("text/plain; charset=utf-8").send(agentInstructions(options.publicBaseUrl, store.getScope(request.params.scope))),
   );
   app.get("/api/scopes/:scope/mailboxes", { schema: { params: ScopeParams } }, async (request) =>
     ({ items: store.listAddresses(request.params.scope) }),
@@ -61,28 +60,47 @@ export async function createApp(options: AppOptions) {
     reply.status(201).send(store.registerMailbox(request.params.scope, request.body)),
   );
   app.get("/api/scopes/:scope/me", { schema: { params: ScopeParams, security: tokenSecurity } }, async (request) =>
-    store.authenticateMailbox(request.params.scope, bearerToken(request.headers.authorization)),
+    owner(request.params.scope, request.headers.authorization),
   );
   app.post("/api/scopes/:scope/mail", { schema: { params: ScopeParams, body: SendMailSchema, security: tokenSecurity } }, async (request, reply) => {
-    const sender = store.authenticateMailbox(request.params.scope, bearerToken(request.headers.authorization));
-    if (request.body.reply_to !== undefined) store.getMail(sender.scope, request.body.reply_to, sender.id);
+    const sender = owner(request.params.scope, request.headers.authorization);
     return reply.status(201).send(store.sendMail(sender.scope, sender.id, request.body));
   });
   app.get("/api/scopes/:scope/mail/:mailId", { schema: { params: MailParams, security: tokenSecurity } }, async (request) => {
-    const viewer = store.authenticateMailbox(request.params.scope, bearerToken(request.headers.authorization));
+    const viewer = owner(request.params.scope, request.headers.authorization);
     return store.getMail(viewer.scope, request.params.mailId, viewer.id);
   });
-  app.get("/api/scopes/:scope/mailboxes/:mailbox/inbox", { schema: { params: MailboxParams, querystring: MailQuerySchema, security: tokenSecurity } }, async (request) => {
-    const owner = ownMailbox(request.params.scope, request.params.mailbox, request.headers.authorization);
-    return store.listMail(owner.scope, request.query, { inbox: owner.id });
+  app.post("/api/scopes/:scope/mail/:mailId/reply", { schema: { params: MailParams, body: ReplySchema, security: tokenSecurity } }, async (request, reply) => {
+    const sender = owner(request.params.scope, request.headers.authorization);
+    return reply.status(201).send(store.reply(sender, request.params.mailId, request.body));
   });
-  app.get("/api/scopes/:scope/mailboxes/:mailbox/sent", { schema: { params: MailboxParams, querystring: MailQuerySchema, security: tokenSecurity } }, async (request) => {
-    const owner = ownMailbox(request.params.scope, request.params.mailbox, request.headers.authorization);
-    return store.listMail(owner.scope, request.query, { sent: owner.id });
+  app.get("/api/scopes/:scope/mail/:mailId/thread", { schema: { params: MailParams, security: tokenSecurity } }, async (request) => {
+    const viewer = owner(request.params.scope, request.headers.authorization);
+    return { items: store.thread(viewer, request.params.mailId) };
   });
-  app.post("/api/scopes/:scope/mailboxes/:mailbox/read", { schema: { params: MailboxParams, body: MarkReadSchema, security: tokenSecurity } }, async (request) => {
-    const owner = ownMailbox(request.params.scope, request.params.mailbox, request.headers.authorization);
-    return { marked: store.markRead(owner.scope, owner.id, request.body.mail_ids) };
+  app.get("/api/scopes/:scope/me/inbox", { schema: { params: ScopeParams, querystring: MailQuerySchema, security: tokenSecurity } }, async (request) => {
+    const box = owner(request.params.scope, request.headers.authorization);
+    return store.listMail(box.scope, request.query, { inbox: box.id });
+  });
+  app.get("/api/scopes/:scope/me/sent", { schema: { params: ScopeParams, querystring: MailQuerySchema, security: tokenSecurity } }, async (request) => {
+    const box = owner(request.params.scope, request.headers.authorization);
+    return store.listMail(box.scope, request.query, { sent: box.id });
+  });
+  app.post("/api/scopes/:scope/me/read", { schema: { params: ScopeParams, body: MarkReadSchema, security: tokenSecurity } }, async (request) => {
+    const box = owner(request.params.scope, request.headers.authorization);
+    return { marked: store.markRead(box.scope, box.id, request.body.mail_ids) };
+  });
+  app.get("/api/scopes/:scope/me/wait", { schema: {
+    params: ScopeParams, security: tokenSecurity,
+    querystring: Type.Object({ seconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 300 })) }),
+  } }, async (request) => {
+    const signal = AbortSignal.any([request.signal, shutdown.signal]);
+    const box = owner(request.params.scope, request.headers.authorization);
+    await store.waitForMail(box, request.query.seconds ?? 60, signal);
+    if (signal.aborted) throw new ApiError(503, "wait_cancelled", "Mail wait cancelled.");
+    // The user can reset the invitation or delete the mailbox during a wait.
+    const current = owner(box.scope, request.headers.authorization);
+    return store.listMail(current.scope, { unread: true }, { inbox: current.id });
   });
 
   // The WebGUI uses a separate admin token. A mailbox token never grants this access.
@@ -99,7 +117,7 @@ export async function createApp(options: AppOptions) {
       return reply.status(204).send();
     });
     routes.get("/scopes/:scope/instructions", { schema: { params: ScopeParams, security: tokenSecurity } }, async (request, reply) =>
-      reply.type("text/plain; charset=utf-8").send(instructions(request.params.scope)),
+      reply.type("text/plain; charset=utf-8").send(agentInstructions(options.publicBaseUrl, store.getScope(request.params.scope))),
     );
     routes.get("/scopes/:scope/mailboxes", { schema: { params: ScopeParams, security: tokenSecurity } }, async (request) =>
       ({ items: store.listMailboxes(request.params.scope) }),
@@ -110,6 +128,10 @@ export async function createApp(options: AppOptions) {
     routes.delete("/scopes/:scope/mailboxes/:mailbox", { schema: { params: MailboxParams, security: tokenSecurity } }, async (request, reply) => {
       store.deleteMailbox(request.params.scope, request.params.mailbox);
       return reply.status(204).send();
+    });
+    routes.get("/scopes/:scope/mailboxes/:mailbox/invite", { schema: { params: MailboxParams, security: tokenSecurity } }, async (request) => {
+      const { scope, mailbox } = request.params;
+      return privateInvitation(options.publicBaseUrl, store.getScope(scope), store.invitedMailbox(scope, mailbox));
     });
     routes.post("/scopes/:scope/mailboxes/:mailbox/token", { schema: { params: MailboxParams, security: tokenSecurity } }, async (request) =>
       ({ token: store.resetMailboxToken(request.params.scope, request.params.mailbox) }),
