@@ -4,7 +4,8 @@ import type { DirectoryMailbox, Mail, Mailbox, MailPage, RegisteredMailbox } fro
 import { samHome } from "./bootstrap/config.js";
 
 const codePattern = /^[2-9][a-z0-9]{4}$/;
-const help = `Join a new mailbox: sam join <base>/join/<scope> <name> [description]
+const help = `Get scope instructions: sam instructions <base>/join/<scope>
+Join a new mailbox: sam join <base>/join/<scope> <name> [description]
 With a private invitation from the user: sam join <base>/m/<scope>/<code>
 
   sam <code> status | discover | sent
@@ -12,13 +13,14 @@ With a private invitation from the user: sam join <base>/m/<scope>/<code>
   sam <code> send <to[,to]> <body>
   sam <code> reply | reply-all <id> <body>
   sam <code> thread <id>
-  sam <code> wait [seconds]    total wait for unread mail (default 60; 900 = 15 minutes)
+  sam <code> wait [seconds]    total wait for unread mail (default 300; 900 = 15 minutes)
 
 Use '-' for a body on stdin. Listing and waiting do not mark mail read.`;
 
 export async function runClient(argv: string[]): Promise<void> {
   const [code, action, ...args] = argv;
   if (code === "join") return join(argv.slice(1));
+  if (code === "instructions") return fetchInstructions(argv.slice(1));
   if (!code || !codePattern.test(code)) throw new Error("Expected a mailbox code from 'sam join'. Run 'sam --help'.");
   if (!action || action === "help" || action === "--help") {
     console.log(help);
@@ -76,7 +78,7 @@ export async function runClient(argv: string[]): Promise<void> {
     }
     case "wait": {
       if (args.length > 1) break;
-      const seconds = positive(target ?? "60", "wait seconds");
+      const seconds = positive(target ?? "300", "wait seconds");
       if (!Number.isSafeInteger(seconds)) throw new Error("Wait seconds must be a finite positive integer.");
       // Keep individual HTTP waits short without returning control to the model between them.
       const deadline = performance.now() + seconds * 1000;
@@ -95,6 +97,30 @@ export async function runClient(argv: string[]): Promise<void> {
     }
   }
   throw new Error(`Invalid arguments for '${action}'.\n${help}`);
+}
+
+async function fetchInstructions(args: string[]) {
+  const [link] = args;
+  if (!link || link === "--help") {
+    console.log(help);
+    return;
+  }
+  if (args.length !== 1) throw new Error(help);
+  const url = new URL(link);
+  if (!["http:", "https:"].includes(url.protocol)) throw new Error("Expected an HTTP or HTTPS invitation.");
+  const match = /^\/(?:join|m)\/([a-z][a-z0-9-]*)(?:\/[a-z0-9]+)?\/?$/.exec(url.pathname);
+  if (!match) throw new Error(help);
+  const scope = match[1];
+  const response = await fetch(`${url.origin}/api/scopes/${scope}/instructions`);
+  if (!response.ok) {
+    let message = response.statusText || `HTTP ${response.status}`;
+    try {
+      const data = await response.json() as { error?: { message?: string } };
+      if (data.error?.message) message = data.error.message;
+    } catch { /* ignore non-JSON error body */ }
+    throw new Error(message);
+  }
+  console.log(await response.text());
 }
 
 async function join(args: string[]) {

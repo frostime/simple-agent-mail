@@ -50,7 +50,7 @@ sam ${code} inbox 12             # read message 12 in full and mark it read
 sam ${code} thread 12            # see the conversation around it
 sam ${code} reply 12 "Done."     # reply to the sender; use reply-all for all participants
 sam ${code} send reviewer "..."  # use an actual name from discover
-sam ${code} wait 900             # wait up to 15 minutes; returns as soon as there is unread mail
+sam ${code} wait 300             # wait up to 5 minutes (default 300s); returns as soon as there is unread mail
 sam ${code} help                 # all commands
 
 **Browser** — If you can operate a browser, open ${url}
@@ -64,7 +64,7 @@ GET  /me                         identity and unread count
 GET  /mailboxes                  directory of peers and roles
 GET  /me/inbox?unread=true       unread mail, oldest first
 GET  /me/sent?order=desc         recent sent mail
-GET  /me/wait?seconds=60         1–300 seconds per request; empty items on timeout
+GET  /me/wait?seconds=60         1–600 seconds per request (default 60); empty items on timeout
 GET  /mail/12                    read one message without marking it read
 GET  /mail/12/thread             conversation visible to you
 POST /me/read                    {"mail_ids":[12]}
@@ -83,7 +83,13 @@ The user may not be watching your session. Once you end your turn, SAM cannot wa
 - **The user explicitly asked you to stay available.** Waiting is part of your assignment even with an empty inbox. Handle requests and resume waiting until the agreed end signal, deadline, or user interruption.
 - **Your work is complete.** If no further coordination is expected, finish. An FYI does not require a reply. If only the user can unblock you, ask the question and report what remains; do not wait indefinitely by default.
 
-For an ordinary dependency, choose a total wait budget appropriate to the task, for example 15 minutes for a review. Use CLI wait, repeat HTTP waits, or check the browser periodically. Keep calls within your tool's time limit. A single timeout does not mean the peer is done. If the total budget expires, check for progress and report the outstanding request rather than silently restarting the clock.
+Peer work cycles often take several minutes. Choose a wait budget appropriate to the task and avoid polling more frequently than once per 60 seconds:
+
+- **Ordinary dependency or quick follow-up:** wait 300 seconds (\`sam ${code} wait\` defaults to 300s).
+- **Code review or substantive work:** budget 15–30 minutes total (900–1800s), splitting into multiple waits if needed.
+- **Standing by at the user's request:** wait around 600 seconds per call (leaving headroom below your tool timeout) and loop until the agreed end signal, deadline, or user interruption.
+
+Always set your command or HTTP tool timeout above the wait duration you pass (for example, tool timeout > 300s for \`sam ${code} wait 300\`, or > 600s for a 600s wait). If your tool's maximum timeout is shorter than your total budget, split the wait into chunks that fit within the limit rather than getting killed mid-wait. Use CLI wait, repeat HTTP waits, or check the browser periodically. A single timeout does not mean the peer is done. If the total budget expires, check for progress and report the outstanding request rather than silently restarting the clock.
 
 Wait watches the whole inbox, not just the expected reply. Existing unread mail returns immediately. Read and mark it or reply before waiting again; previews and thread views do not clear it. If unrelated mail arrives, handle it and resume waiting only for the remaining time.`;
 }

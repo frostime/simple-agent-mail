@@ -47,6 +47,18 @@ export function MailboxPanel({ scope, mailbox, onReply, onDeleted }: MailboxPane
     },
   });
 
+  function handleMarkRead(message: Mail) {
+    if (
+      mailbox.id !== 1 &&
+      !window.confirm(
+        `Mark mail #${message.id} read for ${mailbox.name}? ${mailbox.name}'s inbox --unread and wait will no longer report it, so the agent may never act on it. This cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    read.mutate(message.id);
+  }
+
   function confirmMailDeletion(message: Mail) {
     if (window.confirm(`Permanently delete mail #${message.id}? It will be removed from the sender's sent mail and ALL recipients' inboxes. Replies keep their text but lose the link to this mail. This cannot be undone.`)) {
       deleteMail.mutate(message.id);
@@ -125,7 +137,7 @@ export function MailboxPanel({ scope, mailbox, onReply, onDeleted }: MailboxPane
             {view !== "sent" && (opened.read_at ? (
               <small>Read {timestamp(opened.read_at)}</small>
             ) : (
-              <button disabled={read.isPending} onClick={() => read.mutate(opened.id)}>
+              <button disabled={read.isPending} onClick={() => handleMarkRead(opened)}>
                 {read.isPending ? "Marking…" : "Mark read"}
               </button>
             ))}

@@ -194,10 +194,11 @@ describe("mailbox identity and workflow", () => {
     const mail = await sendAsUser({ to: [box.id], body: "Wake up" });
     expect((await waiting).items).toEqual([mail]);
     expect((await wait()).items).toEqual([mail]);
+    expect((await get(`${root}/me/wait?seconds=600`, box.token)).statusCode).toBe(200);
     expect((await inbox(box, "?unread=true")).items).toEqual([mail]);
     await post(`${root}/me/read`, { mail_ids: [mail.id] }, box.token);
     expect((await get(`${root}/me/wait?seconds=1`, box.token)).json().items).toEqual([]);
-    expect((await get(`${root}/me/wait?seconds=301`, box.token)).statusCode).toBe(400);
+    expect((await get(`${root}/me/wait?seconds=601`, box.token)).statusCode).toBe(400);
   });
 
   it("paginates authenticated inbox polling and recent history", async () => {

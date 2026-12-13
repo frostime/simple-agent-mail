@@ -177,6 +177,7 @@ test("admin invitation copy names its mailbox and reset invalidates the old link
   expect(copied).toContain(`sam join ${oldUrl}`);
   expect(copied).toContain("user's authorization");
 
+  page.once("dialog", (dialog) => dialog.accept());
   await invitation.getByRole("button", { name: "Reset invitation", exact: true }).click();
   await expect(invitation.getByText(/old link no longer works/i)).toBeVisible();
   await expect(link).not.toHaveValue(oldUrl);

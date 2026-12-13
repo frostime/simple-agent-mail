@@ -27,6 +27,11 @@ test("two CLI contexts share a directory but never a default identity", async ({
   }
 
   expect((await request.post("/api/admin/scopes", { headers, data: { name: scope } })).ok()).toBeTruthy();
+  const instructionsText = await sam("instructions", joinURL);
+  expect(instructionsText).toContain(`# Agent Mail (SAM) · ${scope}`);
+  expect(instructionsText).toContain(`sam join ${joinURL}`);
+  expect(instructionsText).toContain("1–600 seconds per request");
+  await expect(sam("instructions", `${baseURL}/not-a-join-link`)).rejects.toThrow();
   const joined = await sam("join", joinURL, "backend", "API work");
   const backend = await invite("backend");
   expect(joined).toContain(backend.code);

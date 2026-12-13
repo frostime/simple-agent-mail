@@ -92,7 +92,7 @@ export async function createApp(options: AppOptions) {
   });
   app.get("/api/scopes/:scope/me/wait", { schema: {
     params: ScopeParams, security: tokenSecurity,
-    querystring: Type.Object({ seconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 300 })) }),
+    querystring: Type.Object({ seconds: Type.Optional(Type.Integer({ minimum: 1, maximum: 600 })) }),
   } }, async (request) => {
     const signal = AbortSignal.any([request.signal, shutdown.signal]);
     const box = owner(request.params.scope, request.headers.authorization);

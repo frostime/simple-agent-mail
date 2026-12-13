@@ -89,7 +89,12 @@ test("onboard an agent, exchange identity-bound mail, and mark read only explici
   await page.getByRole("button", { name: "Create scope", exact: true }).click();
   await expect(page.getByRole("heading", { name: scope, exact: true })).toBeVisible();
   await expect(page.getByLabel("Agent onboarding prompt")).toHaveValue(new RegExp(scope));
-  expect(await page.getByLabel("Agent onboarding prompt").inputValue()).toContain("curl");
+  const onboardingText = await page.getByLabel("Agent onboarding prompt").inputValue();
+  expect(onboardingText).toContain(`curl -fsS`);
+  expect(onboardingText).toContain(`/api/scopes/${scope}/instructions`);
+  expect(onboardingText).toContain(`sam instructions`);
+  expect(onboardingText).toContain(`/join/${scope}`);
+  expect(onboardingText).not.toContain("## When to wait");
   await page.getByRole("button", { name: "Copy onboarding prompt" }).click();
   await expect(page.getByRole("status").filter({ hasText: /Copied onboarding|Copy unavailable/ })).toBeVisible();
   const peer = await registerAgent(request, scope, "peer");
@@ -111,6 +116,15 @@ test("onboard an agent, exchange identity-bound mail, and mark read only explici
   const message = page.getByRole("article", { name: `Mail #${original.id}`, exact: true });
   await expect(message.locator("pre")).toHaveText("Please review this.\n\n  Keep the indentation.");
   expect((await agentInbox(request, scope, peer)).items.map((mail) => mail.id)).toContain(original.id);
+  page.once("dialog", async (dialog) => {
+    expect(dialog.message()).toContain("Mark mail");
+    expect(dialog.message()).toContain("peer");
+    await dialog.dismiss();
+  });
+  await message.getByRole("button", { name: "Mark read", exact: true }).click();
+  await expect(message.getByRole("button", { name: "Mark read", exact: true })).toBeVisible();
+  expect((await agentInbox(request, scope, peer)).items.map((mail) => mail.id)).toContain(original.id);
+  page.once("dialog", (dialog) => dialog.accept());
   await message.getByRole("button", { name: "Mark read", exact: true }).click();
   await expect(message.getByText(/^Read /)).toBeVisible();
   expect((await agentInbox(request, scope, peer)).items).toHaveLength(0);
@@ -125,6 +139,13 @@ test("onboard an agent, exchange identity-bound mail, and mark read only explici
   await page.getByRole("button", { name: /Re: Question.*Unread/ }).click({ timeout: 12_000 });
   const replyArticle = page.getByRole("article", { name: `Mail #${reply.id}`, exact: true });
   await expect(replyArticle.locator("pre")).toHaveText("Reviewed.\nEverything looks good.");
+  let userMarkReadPrompted = false;
+  const onUnexpectedDialog = () => { userMarkReadPrompted = true; };
+  page.on("dialog", onUnexpectedDialog);
+  await replyArticle.getByRole("button", { name: "Mark read", exact: true }).click();
+  await expect(replyArticle.getByText(/^Read /)).toBeVisible();
+  page.off("dialog", onUnexpectedDialog);
+  expect(userMarkReadPrompted).toBe(false);
   await replyArticle.getByRole("button", { name: "Reply", exact: true }).click();
   await expect(page.getByLabel("From", { exact: true })).toHaveValue("user · #1");
   await expect(page.getByLabel("To", { exact: true })).toHaveValue("peer");
@@ -154,6 +175,14 @@ test("registration creates a private invitation, reset invalidates the old link,
   const directory = page.getByRole("region", { name: "Mailbox directory" });
   expect((await directory.textContent())?.includes(oldToken)).toBe(false);
   await directory.getByRole("button", { name: /^helper · #2/ }).click();
+  page.once("dialog", async (dialog) => {
+    expect(dialog.message()).toContain("Reset the invitation");
+    expect(dialog.message()).toContain("helper");
+    await dialog.dismiss();
+  });
+  await invitation.getByRole("button", { name: "Reset invitation", exact: true }).click();
+  await expect(invitation.getByLabel("Private invitation link", { exact: true })).toHaveValue(oldUrl);
+  page.once("dialog", (dialog) => dialog.accept());
   await invitation.getByRole("button", { name: "Reset invitation", exact: true }).click();
   await expect(invitation.getByText(/old link no longer works/i)).toBeVisible();
   await expect(invitation.getByLabel("Private invitation link", { exact: true })).not.toHaveValue(oldUrl);
@@ -187,6 +216,7 @@ test("registration creates a private invitation, reset invalidates the old link,
   const sent = await (await request.get(`/api/admin/scopes/${scope}/mailboxes/user/sent?order=desc`, { headers: adminHeaders })).json() as MailPage;
   expect(sent.items[0]!.from).toEqual({ id: 1, name: "user" });
   expect(sent.items[0]!.body).toBe("Draft should survive.\n<script>plain text</script>");
+  page.once("dialog", (dialog) => dialog.accept());
   await invitation.getByRole("button", { name: "Reset invitation", exact: true }).click();
   await expect(invitation.getByText(/old link no longer works/i)).toBeVisible();
   await page.getByRole("button", { name: "Log out", exact: true }).click();

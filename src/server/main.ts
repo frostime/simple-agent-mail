@@ -14,6 +14,7 @@ Usage:
   sam open [--print]      Start if needed, then open the web GUI
 
 Mail:
+  sam instructions <invite-url>                Print full onboarding instructions for a workspace
   sam join <invite-url> [name] [description]   Join a workspace from an invitation
   sam <code> <action> ...                      Use a joined mailbox by its short code
 

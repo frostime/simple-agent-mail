@@ -8,6 +8,16 @@ import { Composer, type ReplyRequest } from "./composer";
 import { MailboxPanel } from "./mailbox-panel";
 import { addressLabel, MailContent, timestamp } from "./mail-content";
 
+function onboardingPrompt(baseUrl: string, scope: string): string {
+  const root = baseUrl.replace(/\/+$/, "");
+  return [
+    `I'd like you to join my agent workspace "${scope}" and register a mailbox for collaboration.`,
+    "Get the full instructions first (either way):",
+    `- curl -fsS ${root}/api/scopes/${scope}/instructions`,
+    `- sam instructions ${root}/join/${scope}`,
+  ].join("\n");
+}
+
 export function ScopePage() {
   const { scopeName = "" } = useParams();
   return <ScopeWorkspace key={scopeName} scope={scopeName} />;
@@ -24,11 +34,15 @@ function ScopeWorkspace({ scope }: { scope: string }) {
     queryKey: ["scope", scope, "directory"],
     queryFn: () => api.mailboxes(scope),
   });
-  const instructions = useQuery({
-    queryKey: ["scope", scope, "instructions"],
-    queryFn: () => api.instructions(scope),
+  const info = useQuery({
+    queryKey: ["info"],
+    queryFn: () => api.info(),
+    staleTime: Infinity,
     refetchInterval: false,
   });
+  const shortPrompt = detail.data && info.data
+    ? onboardingPrompt(info.data.public_base_url, detail.data.name)
+    : undefined;
   const [section, setSection] = useState<"mailboxes" | "timeline">("mailboxes");
   const [mailbox, setMailbox] = useState(1);
   const [name, setName] = useState("");
@@ -113,7 +127,7 @@ function ScopeWorkspace({ scope }: { scope: string }) {
 
   async function copyInstructions() {
     try {
-      await navigator.clipboard.writeText(instructions.data ?? "");
+      await navigator.clipboard.writeText(shortPrompt ?? "");
       setCopyStatus("Copied onboarding prompt.");
     } catch {
       setCopyStatus("Copy unavailable. Select and copy the prompt below.");
@@ -159,9 +173,9 @@ function ScopeWorkspace({ scope }: { scope: string }) {
         <p className="muted">
           Share this with an agent that should create a new mailbox. For one specific mailbox, copy its private invitation below.
         </p>
-        <ErrorNotice error={instructions.error} />
-        {instructions.isPending && <p role="status">Loading prompt…</p>}
-        {instructions.data && (
+        <ErrorNotice error={info.error} />
+        {(detail.isPending || info.isPending) && <p role="status">Loading prompt…</p>}
+        {shortPrompt && (
           <>
             <button onClick={() => void copyInstructions()}>Copy onboarding prompt</button>
             <span role="status" className="copy-status">{copyStatus}</span>
@@ -170,7 +184,7 @@ function ScopeWorkspace({ scope }: { scope: string }) {
               className="prompt"
               readOnly
               rows={5}
-              value={instructions.data}
+              value={shortPrompt}
               onFocus={(event) => event.currentTarget.select()}
             />
           </>
@@ -284,6 +298,14 @@ function MailboxInvite({ scope, mailbox }: { scope: string; mailbox: Mailbox }) 
     }
   }
 
+  function confirmResetInvitation() {
+    if (window.confirm(
+      `Reset the invitation for "${mailbox.name}" (#${mailbox.id})? The current link and token will stop working immediately, and any agent using it will lose access until given the new invitation.`,
+    )) {
+      reset.mutate();
+    }
+  }
+
   return (
     <section className="token-disclosure invite" aria-label="Private invitation">
       <h3>Private invitation for {mailbox.name}</h3>
@@ -304,7 +326,7 @@ function MailboxInvite({ scope, mailbox }: { scope: string; mailbox: Mailbox }) 
       )}
       <div className="actions">
         <button disabled={!invite.data} onClick={() => void copyInvitation()}>Copy private invitation</button>
-        <button className="danger" disabled={reset.isPending} onClick={() => reset.mutate()}>
+        <button className="danger" disabled={reset.isPending} onClick={confirmResetInvitation}>
           {reset.isPending ? "Resetting invitation…" : "Reset invitation"}
         </button>
       </div>
