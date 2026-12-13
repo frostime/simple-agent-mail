@@ -38,7 +38,7 @@ export async function createApp(options: AppOptions) {
   const store = new MailStore(options.database);
   installErrorHandler(app);
   await app.register(swagger, { openapi: {
-    info: { title: "Agent Mail", version: "3.0.0" },
+    info: { title: "Agent Mail", version: "3.1.0" },
     servers: [{ url: options.publicBaseUrl }],
     components: { securitySchemes: { bearer: { type: "http", scheme: "bearer" } } },
   } });
