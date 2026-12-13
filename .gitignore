@@ -8,3 +8,4 @@ test-results/
 .pi/
 .worktrees/
 tmp/
+.pi-input.md
