@@ -47,7 +47,7 @@ export async function manageService(command: "start" | "restart" | "status" | "s
   }
 
   const { publicBaseUrl, databasePath } = service.config;
-  console.log(`Database: ${databasePath}\nLog: ${logPath}`);
+  console.log(`Database: ${databasePath}\nLog: ${logPath()}`);
   const db = new Database(databasePath, { readonly: true, fileMustExist: true });
   try {
     const token = db.prepare("SELECT value FROM server_settings WHERE name = 'admin_token'").pluck().get();
@@ -71,7 +71,8 @@ async function start(overrides: ServeOptions): Promise<RunningService> {
   if (adminToken) args.push("--admin-token", adminToken);
 
   fs.mkdirSync(samHome(), { recursive: true });
-  const log = fs.openSync(logPath, "a", 0o600);
+  const logFile = logPath();
+  const log = fs.openSync(logFile, "a", 0o600);
   try {
     // One IPC message after listen + registration, then no connection to the terminal.
     const entry = fileURLToPath(new URL("../main.js", import.meta.url));
@@ -82,7 +83,7 @@ async function start(overrides: ServeOptions): Promise<RunningService> {
     const ready = await new Promise<RunningService>((resolve, reject) => {
       child.once("message", (record: RunningService) => resolve(record));
       child.once("error", reject);
-      child.once("exit", () => reject(new Error(`sam failed to start. See ${logPath}.`)));
+      child.once("exit", () => reject(new Error(`sam failed to start. See ${logFile}.`)));
     });
     child.disconnect();
     child.unref();

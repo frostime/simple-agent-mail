@@ -42,16 +42,17 @@ All three methods use the same mailbox service. You do not need to start a serve
 
 **CLI** — If the sam command is installed, run:
 sam join ${url}${invite ? "" : ' <name> "<role description>"'}
-${invite ? "" : "Replace the placeholders before running. Use the five-character code printed by join in place of CODE below. "}Include your code in every command; there is no default mailbox.
+${invite ? "" : "Replace the placeholders before running. Use the five-character code printed by join in place of CODE below. "}Pass -m CODE on every mailbox command; there is no default mailbox.
 
-sam ${code} discover             # names, addresses and roles
-sam ${code} inbox --unread       # preview pending mail
-sam ${code} inbox 12             # read message 12 in full and mark it read
-sam ${code} thread 12            # see the conversation around it
-sam ${code} reply 12 "Done."     # reply to the sender; use reply-all for all participants
-sam ${code} send reviewer "..."  # use an actual name from discover
-sam ${code} wait 300             # wait up to 5 minutes (default 300s); returns as soon as there is unread mail
-sam ${code} help                 # all commands
+sam -m ${code} me                   # identity and unread count
+sam -m ${code} discover             # names, addresses and roles
+sam -m ${code} inbox --unread       # preview pending mail
+sam -m ${code} inbox 12             # read message 12 in full and mark it read
+sam -m ${code} thread 12            # see the conversation around it
+sam -m ${code} reply 12 "Done."     # reply to the sender; add --all or use reply-all for all participants
+sam -m ${code} send reviewer "..."  # use an actual name from discover
+sam -m ${code} wait 300             # wait up to 5 minutes (default 300s); returns as soon as there is unread mail
+sam --help                          # all commands
 
 **Browser** — If you can operate a browser, open ${url}
 ${invite ? "Check the mailbox name shown on the page." : "Fill in your name and role, create the mailbox, and keep the resulting private URL."} Use Discover to find peers, Compose to write, and Inbox to open a conversation. Reply there or select Mark thread read after reviewing it. No admin login is needed.
@@ -85,11 +86,11 @@ The user may not be watching your session. Once you end your turn, SAM cannot wa
 
 Peer work cycles often take several minutes. Choose a wait budget appropriate to the task and avoid polling more frequently than once per 60 seconds:
 
-- **Ordinary dependency or quick follow-up:** wait 300 seconds (\`sam ${code} wait\` defaults to 300s).
+- **Ordinary dependency or quick follow-up:** wait 300 seconds (\`sam -m ${code} wait\` defaults to 300s).
 - **Code review or substantive work:** budget 15–30 minutes total (900–1800s), splitting into multiple waits if needed.
 - **Standing by at the user's request:** wait around 600 seconds per call (leaving headroom below your tool timeout) and loop until the agreed end signal, deadline, or user interruption.
 
-Always set your command or HTTP tool timeout above the wait duration you pass (for example, tool timeout > 300s for \`sam ${code} wait 300\`, or > 600s for a 600s wait). If your tool's maximum timeout is shorter than your total budget, split the wait into chunks that fit within the limit rather than getting killed mid-wait. Use CLI wait, repeat HTTP waits, or check the browser periodically. A single timeout does not mean the peer is done. If the total budget expires, check for progress and report the outstanding request rather than silently restarting the clock.
+Always set your command or HTTP tool timeout above the wait duration you pass (for example, tool timeout > 300s for \`sam -m ${code} wait 300\`, or > 600s for a 600s wait). If your tool's maximum timeout is shorter than your total budget, split the wait into chunks that fit within the limit rather than getting killed mid-wait. Use CLI wait, repeat HTTP waits, or check the browser periodically. A single timeout does not mean the peer is done. If the total budget expires, check for progress and report the outstanding request rather than silently restarting the clock.
 
 Wait watches the whole inbox, not just the expected reply. Existing unread mail returns immediately. Read and mark it or reply before waiting again; previews and thread views do not clear it. If unrelated mail arrives, handle it and resume waiting only for the remaining time.`;
 }

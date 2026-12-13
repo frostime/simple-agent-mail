@@ -10,31 +10,33 @@ export interface RunningService {
   config: { host: string; port: number; publicBaseUrl: string; databasePath: string };
 }
 
-const statePath = path.join(samHome(), "server.json");
-const optionsPath = path.join(samHome(), "start.json");
-export const logPath = path.join(samHome(), "server.log");
+const statePath = () => path.join(samHome(), "server.json");
+const optionsPath = () => path.join(samHome(), "start.json");
+export const logPath = () => path.join(samHome(), "server.log");
 
 export function readStartOptions(): ServeOptions {
-  return fs.existsSync(optionsPath) ? JSON.parse(fs.readFileSync(optionsPath, "utf8")) : {};
+  const file = optionsPath();
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
 }
 
 export function writeStartOptions(options: ServeOptions) {
-  fs.writeFileSync(optionsPath, JSON.stringify(options, null, 2), { mode: 0o600 });
+  fs.writeFileSync(optionsPath(), JSON.stringify(options, null, 2), { mode: 0o600 });
 }
 
 export function readRunningService(): RunningService | undefined {
-  if (!fs.existsSync(statePath)) return undefined;
-  const record: RunningService = JSON.parse(fs.readFileSync(statePath, "utf8"));
+  const file = statePath();
+  if (!fs.existsSync(file)) return undefined;
+  const record: RunningService = JSON.parse(fs.readFileSync(file, "utf8"));
   if (!Number.isInteger(record.pid) || record.pid <= 0 || !record.instanceId || !record.config?.port) {
-    throw new Error(`Invalid service state in ${statePath}.`);
+    throw new Error(`Invalid service state in ${file}.`);
   }
   return record;
 }
 
 export function writeRunningService(record: RunningService) {
-  fs.writeFileSync(statePath, JSON.stringify(record, null, 2), { flag: "wx", mode: 0o600 });
+  fs.writeFileSync(statePath(), JSON.stringify(record, null, 2), { flag: "wx", mode: 0o600 });
 }
 
 export function removeRunningService(instanceId: string) {
-  if (readRunningService()?.instanceId === instanceId) fs.unlinkSync(statePath);
+  if (readRunningService()?.instanceId === instanceId) fs.unlinkSync(statePath());
 }

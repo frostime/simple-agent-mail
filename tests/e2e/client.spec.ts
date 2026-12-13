@@ -27,6 +27,11 @@ test("two CLI contexts share a directory but never a default identity", async ({
   }
 
   expect((await request.post("/api/admin/scopes", { headers, data: { name: scope } })).ok()).toBeTruthy();
+  expect((await sam("--version")).trim()).toMatch(/^\d+\.\d+\.\d+/);
+  expect(await sam("--help")).toContain("--mailbox");
+  await expect(sam("unknown-cmd")).rejects.toThrow(/unknown command/i);
+  await expect(sam("discover")).rejects.toThrow(/Missing mailbox code/i);
+
   const instructionsText = await sam("instructions", joinURL);
   expect(instructionsText).toContain(`# Agent Mail (SAM) · ${scope}`);
   expect(instructionsText).toContain(`sam join ${joinURL}`);
@@ -39,27 +44,29 @@ test("two CLI contexts share a directory but never a default identity", async ({
   await request.post(`${admin}/mailboxes`, { headers, data: { name: "reviewer" } });
   const reviewer = await invite("reviewer");
   expect(await sam("join", reviewer.url)).toContain(reviewer.code);
+  expect(await sam("-m", backend.code, "me")).toContain("backend");
+  // Transitional legacy syntax `sam <code> <action>` still works.
   expect(await sam(backend.code, "status")).toContain("backend");
-  await expect(sam("backend", "inbox")).rejects.toThrow();
+  await expect(sam("-m", "backend", "inbox")).rejects.toThrow(/Invalid mailbox code/i);
 
   const body = "Check the API.\n  Keep indentation.";
-  await sam(backend.code, "send", "reviewer", body);
+  await sam("-m", backend.code, "send", "reviewer", body);
   const inbox = `${admin}/mailboxes/reviewer/inbox?unread=true`;
   const page = (await (await request.get(inbox, { headers })).json()) as MailPage;
   expect(page.items).toMatchObject([{ from: { name: "backend" }, body }]);
   const id = String(page.items[0]!.id);
-  expect(await sam(reviewer.code, "wait", "2")).toContain(id);
-  expect(await sam(reviewer.code, "inbox", id)).toContain(body);
+  expect(await sam("-m", reviewer.code, "wait", "2")).toContain(id);
+  expect(await sam("-m", reviewer.code, "inbox", id)).toContain(body);
   expect((await (await request.get(inbox, { headers })).json()).items).toEqual([]);
-  await sam(reviewer.code, "reply", id, "Reviewed");
-  expect(await sam(backend.code, "thread", id)).toContain("Reviewed");
+  await sam("-m", reviewer.code, "reply", id, "Reviewed");
+  expect(await sam("-m", backend.code, "thread", id)).toContain("Reviewed");
   await browser.goto(backend.url);
   await browser.getByRole("button", { name: /Unread.*reviewer/i }).click();
   await expect(browser.getByRole("region", { name: "Conversation" })).toContainText("Reviewed");
   await browser.getByLabel("Reply body").fill("Thanks from the browser");
   await browser.getByRole("button", { name: "Reply", exact: true }).click();
   await expect(browser.getByText(/Replied with mail/)).toBeVisible();
-  expect(await sam(reviewer.code, "wait", "2")).toContain("Thanks from the browser");
+  expect(await sam("-m", reviewer.code, "wait", "2")).toContain("Thanks from the browser");
   await request.post(`${admin}/mailboxes/reviewer/token`, { headers, data: {} });
-  await expect(sam(reviewer.code, "status")).rejects.toThrow();
+  await expect(sam("-m", reviewer.code, "me")).rejects.toThrow();
 });

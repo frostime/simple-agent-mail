@@ -3,150 +3,126 @@ import path from "node:path";
 import type { DirectoryMailbox, Mail, Mailbox, MailPage, RegisteredMailbox } from "../contracts/index.js";
 import { samHome } from "./bootstrap/config.js";
 
-const codePattern = /^[2-9][a-z0-9]{4}$/;
-const help = `Get scope instructions: sam instructions <base>/join/<scope>
-Join a new mailbox: sam join <base>/join/<scope> <name> [description]
-With a private invitation from the user: sam join <base>/m/<scope>/<code>
+export const CODE_PATTERN = /^[2-9][a-z0-9]{4}$/;
 
-  sam <code> status | discover | sent
-  sam <code> inbox [id | --unread]
-  sam <code> send <to[,to]> <body>
-  sam <code> reply | reply-all <id> <body>
-  sam <code> thread <id>
-  sam <code> wait [seconds]    total wait for unread mail (default 300; 900 = 15 minutes)
-
-Use '-' for a body on stdin. Listing and waiting do not mark mail read.`;
-
-export async function runClient(argv: string[]): Promise<void> {
-  const [code, action, ...args] = argv;
-  if (code === "join") return join(argv.slice(1));
-  if (code === "instructions") return fetchInstructions(argv.slice(1));
-  if (!code || !codePattern.test(code)) throw new Error("Expected a mailbox code from 'sam join'. Run 'sam --help'.");
-  if (!action || action === "help" || action === "--help") {
-    console.log(help);
-    return;
-  }
-
+function createApi(code: string) {
   const root = loadRoot(code);
-  const api = <T>(route: string, body?: unknown) => request<T>(root, route, code, body);
-  const [target, body] = args;
-  switch (action) {
-    case "status": {
-      if (args.length) break;
-      const me = await api<Mailbox>("/me");
-      console.log(`${me.name} (#${me.id}) in ${me.scope} at ${new URL(root).origin} · ${me.unread_count} unread`);
-      return;
-    }
-    case "discover": {
-      if (args.length) break;
-      const { items } = await api<{ items: DirectoryMailbox[] }>("/mailboxes");
-      for (const box of items) console.log(`#${box.id}  ${box.name}  ${preview(box.description)}`.trimEnd());
-      return;
-    }
-    case "inbox":
-    case "sent": {
-      if (args.length > 1 || (action === "sent" && args.length)) break;
-      if (target !== undefined && target !== "--unread") {
-        const id = positive(target, "mail ID");
-        const [mail, me] = await Promise.all([api<Mail>(`/mail/${id}`), api<Mailbox>("/me")]);
-        console.log(`${heading(mail)}\n\n${mail.body}`);
-        if (mail.to.some((peer) => peer.id === me.id)) await api("/me/read", { mail_ids: [id] });
-        return;
-      }
-      const query = target === "--unread" ? "unread=true" : "order=desc";
-      const page = await api<MailPage>(`/me/${action}?${query}&limit=20`);
-      printList(page.items, action === "inbox");
-      if (page.has_more) console.log("Showing 20 messages. Use inbox --unread to check pending mail.");
-      return;
-    }
-    case "send":
-    case "reply":
-    case "reply-all": {
-      if (!target || body === undefined || args.length !== 2) break;
-      const text = body === "-" ? readFileSync(0, "utf8") : body;
-      const mail = action === "send"
-        ? await api<Mail>("/mail", { to: target.split(",").map((name) => name.trim()), body: text })
-        : await api<Mail>(`/mail/${positive(target, "mail ID")}/reply`, { body: text, reply_all: action === "reply-all" });
-      console.log(`Sent ${heading(mail)}`);
-      return;
-    }
-    case "thread": {
-      if (!target || args.length !== 1) break;
-      const { items } = await api<{ items: Mail[] }>(`/mail/${positive(target, "mail ID")}/thread`);
-      printList(items);
-      return;
-    }
-    case "wait": {
-      if (args.length > 1) break;
-      const seconds = positive(target ?? "300", "wait seconds");
-      if (!Number.isSafeInteger(seconds)) throw new Error("Wait seconds must be a finite positive integer.");
-      // Keep individual HTTP waits short without returning control to the model between them.
-      const deadline = performance.now() + seconds * 1000;
-      let remaining = seconds;
-      while (remaining > 0) {
-        const interval = Math.min(60, remaining);
-        const { items } = await api<MailPage>(`/me/wait?seconds=${interval}`);
-        if (items.length) {
-          printList(items, true);
-          return;
-        }
-        remaining = Math.ceil((deadline - performance.now()) / 1000);
-      }
-      console.log(`No unread mail after ${seconds}s.`);
-      return;
-    }
-  }
-  throw new Error(`Invalid arguments for '${action}'.\n${help}`);
+  return {
+    root,
+    call: <T>(route: string, body?: unknown, timeoutMs?: number) => request<T>(root, route, code, body, timeoutMs),
+  };
 }
 
-async function fetchInstructions(args: string[]) {
-  const [link] = args;
-  if (!link || link === "--help") {
-    console.log(help);
+export async function showMailboxStatus(code: string): Promise<void> {
+  const { root, call } = createApi(code);
+  const me = await call<Mailbox>("/me");
+  console.log(`${me.name} (#${me.id}) in ${me.scope} at ${new URL(root).origin} · ${me.unread_count} unread`);
+}
+
+export async function discoverMailboxes(code: string): Promise<void> {
+  const { call } = createApi(code);
+  const { items } = await call<{ items: DirectoryMailbox[] }>("/mailboxes");
+  for (const box of items) console.log(`#${box.id}  ${box.name}  ${preview(box.description)}`.trimEnd());
+}
+
+export async function listOrReadInbox(code: string, options: { id?: string | undefined; unread?: boolean | undefined }): Promise<void> {
+  if (options.id !== undefined && options.unread) {
+    throw new Error("Cannot combine a mail ID with --unread.");
+  }
+  const { call } = createApi(code);
+  if (options.id !== undefined) {
+    const id = positive(options.id, "mail ID");
+    const [mail, me] = await Promise.all([call<Mail>(`/mail/${id}`), call<Mailbox>("/me")]);
+    console.log(`${heading(mail)}\n\n${mail.body}`);
+    if (mail.to.some((peer) => peer.id === me.id)) await call("/me/read", { mail_ids: [id] });
     return;
   }
-  if (args.length !== 1) throw new Error(help);
-  const url = new URL(link);
-  if (!["http:", "https:"].includes(url.protocol)) throw new Error("Expected an HTTP or HTTPS invitation.");
-  const match = /^\/(?:join|m)\/([a-z][a-z0-9-]*)(?:\/[a-z0-9]+)?\/?$/.exec(url.pathname);
-  if (!match) throw new Error(help);
-  const scope = match[1];
-  const response = await fetch(`${url.origin}/api/scopes/${scope}/instructions`);
-  if (!response.ok) {
-    let message = response.statusText || `HTTP ${response.status}`;
-    try {
-      const data = await response.json() as { error?: { message?: string } };
-      if (data.error?.message) message = data.error.message;
-    } catch { /* ignore non-JSON error body */ }
-    throw new Error(message);
+  const query = options.unread ? "unread=true" : "order=desc";
+  const page = await call<MailPage>(`/me/inbox?${query}&limit=20`);
+  printList(page.items, true);
+  if (page.has_more) console.log("Showing 20 messages. Use inbox --unread to check pending mail.");
+}
+
+export async function listSent(code: string): Promise<void> {
+  const { call } = createApi(code);
+  const page = await call<MailPage>("/me/sent?order=desc&limit=20");
+  printList(page.items, false);
+  if (page.has_more) console.log("Showing 20 messages.");
+}
+
+export async function sendMail(code: string, target: string, body: string): Promise<void> {
+  const { call } = createApi(code);
+  const text = body === "-" ? readFileSync(0, "utf8") : body;
+  const mail = await call<Mail>("/mail", { to: target.split(",").map((name) => name.trim()), body: text });
+  console.log(`Sent ${heading(mail)}`);
+}
+
+export async function replyMail(code: string, idArg: string, body: string, replyAll = false): Promise<void> {
+  const { call } = createApi(code);
+  const text = body === "-" ? readFileSync(0, "utf8") : body;
+  const mail = await call<Mail>(`/mail/${positive(idArg, "mail ID")}/reply`, { body: text, reply_all: replyAll });
+  console.log(`Sent ${heading(mail)}`);
+}
+
+export async function showThread(code: string, idArg: string): Promise<void> {
+  const { call } = createApi(code);
+  const { items } = await call<{ items: Mail[] }>(`/mail/${positive(idArg, "mail ID")}/thread`);
+  printList(items);
+}
+
+export async function waitForMail(code: string, secondsArg?: string): Promise<void> {
+  const seconds = positive(secondsArg ?? "300", "wait seconds");
+  if (!Number.isSafeInteger(seconds)) throw new Error("Wait seconds must be a finite positive integer.");
+  const { call } = createApi(code);
+  // Keep individual HTTP waits short without returning control to the model between them.
+  const deadline = performance.now() + seconds * 1000;
+  let remaining = seconds;
+  while (remaining > 0) {
+    const interval = Math.min(60, remaining);
+    const { items } = await call<MailPage>(`/me/wait?seconds=${interval}`, undefined, (interval + 30) * 1000);
+    if (items.length) {
+      printList(items, true);
+      return;
+    }
+    remaining = Math.ceil((deadline - performance.now()) / 1000);
   }
+  console.log(`No unread mail after ${seconds}s.`);
+}
+
+export async function fetchInstructions(link: string): Promise<void> {
+  const url = parseHttpUrl(link);
+  const match = /^\/(?:join|m)\/([a-z][a-z0-9-]*)(?:\/[a-z0-9]+)?\/?$/.exec(url.pathname);
+  if (!match) throw new Error("Expected an invitation URL like <base>/join/<scope>.");
+  const scope = match[1];
+  const response = await fetch(`${url.origin}/api/scopes/${scope}/instructions`, {
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!response.ok) throw new Error(await extractErrorMessage(response));
   console.log(await response.text());
 }
 
-async function join(args: string[]) {
-  const [link, name, description] = args;
-  if (!link || link === "--help") {
-    console.log(help);
-    return;
-  }
-  const url = new URL(link);
-  if (!["http:", "https:"].includes(url.protocol)) throw new Error("Expected an HTTP or HTTPS invitation.");
+export async function joinMailbox(link: string, name?: string, description?: string): Promise<void> {
+  const url = parseHttpUrl(link);
   const match = /^\/(join|m)\/([a-z][a-z0-9-]*)(?:\/([a-z0-9]+))?\/?$/.exec(url.pathname);
-  if (!match) throw new Error(help);
+  if (!match) throw new Error("Expected an invitation URL like <base>/join/<scope> or <base>/m/<scope>/<code>.");
   const [, kind, scope, token] = match;
   const root = `${url.origin}/api/scopes/${scope}`;
   let mailbox: RegisteredMailbox;
-  if (kind === "join" && !token && name && args.length <= 3) {
+  if (kind === "join" && !token) {
+    if (!name) throw new Error("Expected a mailbox name: sam join <base>/join/<scope> <name> [description]");
     mailbox = await request<RegisteredMailbox>(root, "/mailboxes", undefined, { name, description });
-  } else if (kind === "m" && token && codePattern.test(token) && args.length === 1) {
+  } else if (kind === "m" && token && CODE_PATTERN.test(token)) {
+    if (name !== undefined || description !== undefined) {
+      throw new Error("Private invitations already identify the mailbox: sam join <base>/m/<scope>/<code>");
+    }
     mailbox = { ...await request<Mailbox>(root, "/me", token), token };
   } else {
-    throw new Error(help);
+    throw new Error("Invalid invitation URL.");
   }
 
   // No current identity: each command must explicitly select the mailbox it means.
   const code = mailbox.token;
-  if (!codePattern.test(code)) throw new Error("Server returned an invalid mailbox code.");
+  if (!CODE_PATTERN.test(code)) throw new Error("Server returned an invalid mailbox code.");
   const file = mailboxPath(code);
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   try {
@@ -155,7 +131,18 @@ async function join(args: string[]) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     if (loadRoot(code) !== root) throw new Error("This code already refers to a different workspace. Ask the user for a fresh invitation.");
   }
-  console.log(`Joined ${scope} as ${mailbox.name} (#${mailbox.id}). Keep code ${code} private.\nNext: sam ${code} discover · sam ${code} inbox · sam ${code} help`);
+  console.log(`Joined ${scope} as ${mailbox.name} (#${mailbox.id}). Keep code ${code} private.\nNext: sam -m ${code} discover · sam -m ${code} inbox · sam --help`);
+}
+
+function parseHttpUrl(link: string): URL {
+  let url: URL;
+  try {
+    url = new URL(link);
+  } catch {
+    throw new Error(`Invalid URL '${link}'.`);
+  }
+  if (!["http:", "https:"].includes(url.protocol)) throw new Error("Expected an HTTP or HTTPS invitation.");
+  return url;
 }
 
 function mailboxPath(code: string) {
@@ -171,17 +158,31 @@ function loadRoot(code: string) {
   }
 }
 
-async function request<T>(root: string, route: string, token?: string, body?: unknown): Promise<T> {
+async function extractErrorMessage(response: Response): Promise<string> {
+  const text = await response.text();
+  try {
+    const data = JSON.parse(text) as { error?: { message?: string } };
+    if (data.error?.message) return data.error.message;
+  } catch { /* ignore non-JSON error body */ }
+  return response.statusText ? `HTTP ${response.status}: ${response.statusText}` : `HTTP ${response.status}`;
+}
+
+async function request<T>(root: string, route: string, token?: string, body?: unknown, timeoutMs = 30_000): Promise<T> {
   const response = await fetch(root + route, {
     headers: {
       ...(token && { authorization: `Bearer ${token}` }),
       ...(body !== undefined && { "content-type": "application/json" }),
     },
     ...(body !== undefined && { method: "POST", body: JSON.stringify(body) }),
+    signal: AbortSignal.timeout(timeoutMs),
   });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error.message);
-  return data;
+  if (!response.ok) throw new Error(await extractErrorMessage(response));
+  const text = await response.text();
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error(`Unexpected non-JSON response from ${root + route}.`);
+  }
 }
 
 function positive(value: string, label: string): number {
