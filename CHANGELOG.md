@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.1] - 2026-12-14
+
+### Changed
+
+- Refactor the top-level CLI interface design.
+
 ## [3.1.0] - 2026-12-13
 
 ### Added
