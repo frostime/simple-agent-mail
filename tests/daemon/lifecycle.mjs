@@ -68,10 +68,6 @@ function alive(pid) {
   }
 }
 
-function lastLine(text) {
-  return text.trim().split(/\r?\n/).at(-1);
-}
-
 function freePort() {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -94,85 +90,107 @@ async function waitFor(predicate, timeoutMs, description) {
 }
 
 async function verify() {
-  const initial = run(["status"]);
+  const initial = run(["server", "status"]);
   assert.equal(initial.code, 1);
-  assert.match(initial.stdout, /sam is not running/);
-  console.log("ok - status before start");
+  assert.match(initial.stdout, /Stopped/);
+  assert.ok(initial.stdout.includes(path.join(home, "mail.sqlite")));
+  assert.equal(run(["start"]).code, 1);
+  assert.equal(run(["-m", "7bc4t", "server", "start"]).code, 1);
+  assert.ok(!fs.existsSync(statePath));
+  console.log("ok - stopped status and rejected non-server syntax");
 
   const port = await freePort();
-  const firstStart = ok(["start", "--port", String(port)]);
+  const firstStart = ok(["server", "start", "--port", String(port)]);
   const first = state();
   assert.equal(first.config.port, port);
   assert.equal(first.config.databasePath, path.join(home, "mail.sqlite"));
   assert.match(firstStart.stdout, new RegExp(`127\\.0\\.0\\.1:${port}`));
-  const token = firstStart.stdout.match(/Admin Token \(GUI sign-in\): (\S+)/)?.[1];
-  assert.ok(token, "start prints the admin token");
+  const token = ok(["server", "status", "--show-token"]).stdout.match(/Admin Token: (\S+)/)?.[1];
+  assert.ok(token);
+  assert.ok(!firstStart.stdout.includes(token));
   assert.ok(fs.existsSync(path.join(home, "mail.sqlite")), "database lives in SAM_HOME");
   assert.ok(!fs.existsSync(path.join(cwdA, "data")), "start must not create data in the cwd");
   assert.ok(!fs.existsSync(path.join(cwdB, "data")), "start must not create data in another cwd");
   console.log("ok - start from cwd A, database in SAM_HOME");
 
-  const elsewhere = ok(["status"], cwdB);
+  const elsewhere = ok(["server", "status"], cwdB);
   assert.match(elsewhere.stdout, new RegExp(`127\\.0\\.0\\.1:${port}`));
-  assert.ok(elsewhere.stdout.includes(token), "status from another cwd prints the token");
-  console.log("ok - status from cwd B finds the same service and token");
+  assert.ok(!elsewhere.stdout.includes(token));
+  console.log("ok - status from cwd B finds the same service without disclosing the token");
 
-  const duplicate = ok(["start"], cwdB);
-  assert.match(duplicate.stdout, /already running/);
+  ok(["server", "start"], cwdB);
+  ok(["server", "start", "--port", String(port)], cwdB);
   assert.equal(state().pid, first.pid);
   assert.ok(alive(first.pid));
   console.log("ok - duplicate start reuses one process");
 
   const conflictPort = await freePort();
-  const conflict = run(["start", "--port", String(conflictPort)], cwdA);
+  const conflict = run(["server", "start", "--port", String(conflictPort)], cwdA);
   assert.equal(conflict.code, 1);
-  assert.match(conflict.stderr, /already running/);
+  assert.match(conflict.stderr, /sam server restart/);
+  assert.equal(run(["server", "restart", "--port", "0"]).code, 1);
+  assert.ok(alive(first.pid));
   assert.equal(state().pid, first.pid);
   console.log("ok - start refuses new options while running");
 
-  const restarted = ok(["restart"], cwdB);
+  ok(["server", "restart"], cwdB);
   const second = state();
   assert.notEqual(second.pid, first.pid);
   assert.equal(second.config.port, port);
   assert.ok(!alive(first.pid), "restart ends the old process");
-  assert.ok(restarted.stdout.includes(token), "the admin token survives restart");
+  assert.ok(ok(["server", "status", "--show-token"]).stdout.includes(token), "the admin token survives restart");
   assert.equal((fs.readFileSync(path.join(home, "server.log"), "utf8").includes(token)), false,
     "the daemon log must not contain the admin token");
   console.log("ok - restart keeps port and token; log has no token");
 
-  const stopped = ok(["stop"], cwdB);
-  assert.match(stopped.stdout, /sam stopped/);
-  assert.ok(!alive(second.pid));
+  const publicUrl = "https://mail.example.org";
+  ok(["server", "restart", "--port", String(conflictPort), "--base-url", publicUrl]);
+  assert.equal(state().config.port, conflictPort);
+  assert.ok(ok(["server", "status"]).stdout.includes(publicUrl));
+  const lastPid = state().pid;
+  ok(["server", "stop"], cwdA);
+  assert.ok(!alive(lastPid));
   assert.ok(!fs.existsSync(statePath));
-  assert.equal(run(["status"]).code, 1);
-  console.log("ok - stop ends the process and clears state");
-
-  const afterStop = ok(["start"], cwdA);
-  assert.equal(state().config.port, port);
-  assert.match(afterStop.stdout, new RegExp(`127\\.0\\.0\\.1:${port}`));
-  console.log("ok - stop/start reuses the saved start options from another cwd");
-
+  const stopped = run(["server", "status"]);
+  assert.equal(stopped.code, 1);
+  assert.ok(stopped.stdout.includes(publicUrl));
+  assert.ok(stopped.stdout.includes(String(conflictPort)));
+  ok(["server", "start"], cwdA);
+  assert.equal(state().config.port, conflictPort);
   const opened = ok(["open", "--print"], cwdB);
-  assert.equal(lastLine(opened.stdout), `http://127.0.0.1:${port}`);
-  assert.ok(opened.stdout.includes(token), "open prints the admin token for first sign-in");
-  console.log("ok - open prints the URL and admin token without launching a browser");
+  assert.equal(opened.stdout.trim(), `http://127.0.0.1:${conflictPort}`);
+  assert.ok(!opened.stderr.includes(token));
+  const log = fs.readFileSync(path.join(home, "server.log"), "utf8");
+  assert.ok(log.length && ok(["server", "logs"]).stdout.startsWith(log));
+  console.log("ok - restart updates saved options; open prints only the local dashboard, not the invitation URL");
+
+  ok(["server", "restart", "--reset", "--port", String(port)]);
+  assert.equal(state().config.publicBaseUrl, `http://127.0.0.1:${port}`);
+  assert.ok(ok(["server", "status", "--show-token"]).stdout.includes(token));
+  console.log("ok - reset clears saved overrides without resetting database identity");
 
   const daemon = state();
   const foregroundPort = await freePort();
   foreground = spawn(process.execPath, [
-    cli, "serve", "--port", String(foregroundPort),
+    cli, "server", "run", "--port", String(foregroundPort),
     "--database", path.join(home, "foreground.sqlite"),
   ], { cwd: cwdB, env, stdio: ["ignore", "pipe", "pipe"] });
   let foregroundOutput = "";
   let foregroundError = "";
   foreground.stdout.on("data", (chunk) => { foregroundOutput += chunk; });
   foreground.stderr.on("data", (chunk) => { foregroundError += chunk; });
-  await waitFor(() => foregroundOutput.includes("sam is running at"), 15_000, "foreground serve");
+  await waitFor(() => foregroundOutput.includes("Dashboard:"), 15_000, "foreground serve");
   assert.equal(state().pid, daemon.pid, "foreground serve must not replace the daemon's state");
   assert.match(foregroundError, /leaving its service state unchanged/);
   console.log("ok - foreground serve leaves a running daemon's state alone");
 
-  ok(["stop"], cwdA);
+  const busy = run(["server", "restart", "--port", String(foregroundPort)], cwdA);
+  assert.equal(busy.code, 1);
+  assert.match(busy.stderr, /already in use/);
+  assert.equal(run(["server", "status"]).code, 1);
+  ok(["server", "start"]);
+  assert.equal(state().config.port, port, "failed start must not replace saved options");
+  ok(["server", "stop"], cwdA);
   assert.ok(alive(foreground.pid), "stop targets the daemon, not the unregistered foreground server");
   foreground.kill("SIGKILL");
   await waitFor(() => !alive(foreground.pid), 10_000, "foreground exit");
@@ -180,9 +198,9 @@ async function verify() {
   console.log("ok - stop after the foreground check targets only the daemon");
 
   const openedFromStopped = ok(["open", "--print"], cwdB);
-  assert.equal(lastLine(openedFromStopped.stdout), `http://127.0.0.1:${port}`);
+  assert.equal(openedFromStopped.stdout.trim(), `http://127.0.0.1:${port}`);
   assert.ok(alive(state().pid));
-  ok(["stop"], cwdB);
+  ok(["server", "stop"], cwdB);
   console.log("ok - open starts a stopped service");
 
   const foreignPort = await freePort();
@@ -198,7 +216,7 @@ async function verify() {
       webRoot: path.join(workspace, "dist", "web"),
     },
   }, null, 2));
-  const refused = run(["stop"]);
+  const refused = run(["server", "stop"]);
   assert.equal(refused.code, 1);
   assert.match(refused.stderr, /Refusing/);
   assert.ok(alive(process.pid), "stop must not kill an unverified pid");
@@ -218,8 +236,8 @@ async function verify() {
       webRoot: path.join(workspace, "dist", "web"),
     },
   }, null, 2));
-  const stale = ok(["stop"]);
-  assert.match(stale.stdout, /stale/);
+  const stale = ok(["server", "stop"]);
+  assert.match(stale.stderr, /stale/);
   assert.ok(!fs.existsSync(statePath));
   console.log("ok - stop clears state for a dead pid");
 }
@@ -233,7 +251,7 @@ try {
 } finally {
   const leftover = tryState();
   if (leftover) {
-    run(["stop"]);
+    run(["server", "stop"]);
     if (leftover.pid !== process.pid && alive(leftover.pid)) {
       try { process.kill(leftover.pid, "SIGKILL"); } catch { /* already gone */ }
     }

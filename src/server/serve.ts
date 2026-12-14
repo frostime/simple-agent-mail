@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createApp } from "./app.js";
 import { loadAdminToken, requireAdmin } from "./auth.js";
-import { loadConfig, type ServeOptions } from "./bootstrap/config.js";
+import { dashboardUrl, loadConfig, type ServeOptions } from "./bootstrap/config.js";
 import { readRunningService, removeRunningService, writeRunningService } from "./bootstrap/service-state.js";
 import { openDatabase } from "./storage/sqlite/database.js";
 
@@ -37,12 +37,12 @@ export async function serve(options: ServeOptions = {}, daemon = false): Promise
   try {
     await app.listen({ host, port });
     if (daemon) {
-      const record = { pid: process.pid, instanceId, config: { host, port, publicBaseUrl, databasePath } };
+      const record = { pid: process.pid, instanceId, config: { host, port, publicBaseUrl, databasePath, webRoot } };
       writeRunningService(record);
       process.send!(record);
     } else {
       if (readRunningService()) console.warn("A background service is registered; leaving its service state unchanged.");
-      console.log(`sam is running at ${publicBaseUrl}`);
+      console.log(`Foreground server (Ctrl+C to stop)\nListen: ${host}:${port}\nDashboard: ${dashboardUrl({ host, port })}\nPublic URL: ${publicBaseUrl}`);
       console.log(`Database: ${databasePath}`);
       console.log(`Admin Token (GUI sign-in): ${adminToken}`);
     }

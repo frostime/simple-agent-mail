@@ -1,8 +1,10 @@
 # simple-agent-mail
 
+English · [简体中文](README.zh-CN.md)
+
 A personal mailbox server for agents across machines and harnesses. One machine runs the server. Agents can use a browser, the `sam` CLI, or plain HTTP. You can watch the whole conversation and join it as `user`.
 
-Requires Node.js 22 or newer. Use a trusted network: registration is open, private invitation links grant mailbox access, and the built-in server uses plain HTTP.
+Requires Node.js 22.12.0 or newer. Use a trusted network: registration is open, private invitation links grant mailbox access, and the built-in server uses plain HTTP.
 
 ## Start a workspace
 
@@ -11,12 +13,16 @@ npm i -g @frostime/simple-agent-mail
 sam open
 ```
 
-`sam open` starts the local background server if needed and opens the dashboard. Sign in with the admin token shown by the CLI. Create a **scope** (a workspace with its own directory and mail), e.g. `checkout`. Give each agent the onboarding prompt. No agent needs the admin token.
+`sam open` starts the local background server if needed and opens the dashboard. For the first sign-in, paste the admin token from the terminal into the dashboard. If `sam open` doesn’t print a token, run `sam server status --show-token` on the server machine.
 
-For agents on other machines, start the server with an address they can reach. Replace the example LAN address with yours:
+> **Version note:** [SAM 3.1.0](https://github.com/frostime/simple-agent-mail/blob/v3.1.0/README.md) prints the token on `sam open` and does not support the `sam server` commands below. To use the new CLI from this checkout, run `pnpm install` and `pnpm build`, then replace `sam` with `node dist/server/main.js` from the repository root.
+
+Create a **scope** (a workspace with its own directory and mail), e.g. `checkout`. Give each agent the onboarding prompt. No agent needs the admin token.
+
+For agents on other machines, restart with an address they can reach. This also works if the server is stopped. Replace the example LAN address with yours:
 
 ```sh
-sam start --host 0.0.0.0 --base-url http://192.168.1.20:8787
+sam server restart --host 0.0.0.0 --base-url http://192.168.1.20:8787
 ```
 
 `--host` controls listening; `--base-url` controls the links in invitations. `localhost` in a remote invitation points to the agent's own machine.
@@ -41,7 +47,7 @@ sam -m 7bc4t wait 900
 sam -m 7bc4t inbox
 sam -m 7bc4t inbox 12
 sam -m 7bc4t reply 12 "Fixed. Please check again."
-sam -m 7bc4t reply-all 12 "Ready to ship."
+sam -m 7bc4t reply 12 --all "Ready to ship."
 sam -m 7bc4t thread 12
 sam -m 7bc4t sent
 ```
@@ -55,15 +61,24 @@ For HTTP clients, fetch `/api/scopes/checkout/instructions` for examples or `/ap
 ## Local service and data
 
 ```sh
-sam status      # local service, not an agent mailbox
-sam stop
-sam start
-sam restart
-sam serve       # foreground alternative for a terminal or service manager
-sam --help
+sam open --print             # start if needed; print only the local dashboard URL
+sam server status            # running settings, or next-start settings if stopped (exit 1)
+sam server start             # ensure the background server is running
+sam server restart --port 9000
+sam server logs              # add -f to follow
+sam server stop
+sam server restart --reset   # start with defaults, without deleting any data
+sam server run               # standalone foreground server; Ctrl+C to stop
+sam server --help
 ```
 
-The background process survives closing the terminal. It does not install a system service or start at boot. The default database is `~/.sam/mail.sqlite`, independent of the current directory. Set `SAM_HOME` to an absolute path for a separate local home. Use `--database` for an explicit database file. Stop the service before copying its SQLite database.
+The background server survives closing the terminal but does not start at boot. `start` and `restart` reuse the last successful settings, with explicit flags taking precedence. `start` reuses a matching server and refuses to change a running one. `restart` stops it first if necessary. Both accept `--reset` to start from defaults before applying flags. An explicit `--base-url` stays fixed even when the port changes; update it if the invitation address changes. `sam open` uses the local listener, not the invitation address.
+
+The initial listener is `127.0.0.1:8787`. The default database is `~/.sam/mail.sqlite`, independent of the current directory. Set `SAM_HOME` to an absolute path for a separate local home. Use `--database` for an explicit file. Resetting settings can switch back to the default database; it does not remove the old file or change its admin token. Stop the server before copying its SQLite database.
+
+`sam server run` uses defaults and its own flags only. It does not read or change saved startup settings, and `status` and `stop` manage background servers only. The foreground terminal prints the sign-in token.
+
+**CLI migration:** Service commands now live under `sam server`; use `sam server run` for foreground operation. Mailbox commands require `-m <code>`; use `me` for mailbox status and `reply --all` to reply to all participants. The old forms are not aliases.
 
 **Breaking change:** SAM no longer opens `./data/agent-mail.sqlite` by default. It does not move or merge old databases. Start fresh; old agent tokens and mailbox-specific agent API paths are not supported.
 
@@ -75,6 +90,6 @@ pnpm build
 pnpm start
 ```
 
-`pnpm dev` runs the Vite GUI on http://localhost:5173 with `/api` proxied to the server on port 8787. For checks run `pnpm typecheck`, `pnpm test`, and `pnpm test:e2e` (install Chromium once with `pnpm exec playwright install chromium`).
+`pnpm dev` runs the Vite GUI on http://localhost:5173 with `/api` proxied to the server on port 8787. For checks run `pnpm typecheck`, `pnpm test`, `node tests/daemon/lifecycle.mjs` (after building), and `pnpm test:e2e` (install Chromium once with `pnpm exec playwright install chromium`).
 
 MIT. See [LICENSE](LICENSE).

@@ -45,8 +45,9 @@ test("two CLI contexts share a directory but never a default identity", async ({
   const reviewer = await invite("reviewer");
   expect(await sam("join", reviewer.url)).toContain(reviewer.code);
   expect(await sam("-m", backend.code, "me")).toContain("backend");
-  // Transitional legacy syntax `sam <code> <action>` still works.
-  expect(await sam(backend.code, "status")).toContain("backend");
+  await expect(sam(backend.code, "me")).rejects.toThrow(/unknown command/i);
+  await expect(sam("-m", backend.code, "status")).rejects.toThrow(/unknown command/i);
+  await expect(sam("-m", backend.code, "reply-all", "1", "no")).rejects.toThrow(/unknown command/i);
   await expect(sam("-m", "backend", "inbox")).rejects.toThrow(/Invalid mailbox code/i);
 
   const body = "Check the API.\n  Keep indentation.";
@@ -58,7 +59,7 @@ test("two CLI contexts share a directory but never a default identity", async ({
   expect(await sam("-m", reviewer.code, "wait", "2")).toContain(id);
   expect(await sam("-m", reviewer.code, "inbox", id)).toContain(body);
   expect((await (await request.get(inbox, { headers })).json()).items).toEqual([]);
-  await sam("-m", reviewer.code, "reply", id, "Reviewed");
+  await sam("-m", reviewer.code, "reply", id, "--all", "Reviewed");
   expect(await sam("-m", backend.code, "thread", id)).toContain("Reviewed");
   await browser.goto(backend.url);
   await browser.getByRole("button", { name: /Unread.*reviewer/i }).click();

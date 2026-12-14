@@ -28,7 +28,7 @@ export function AdminSignIn({ onSignedIn }: { onSignedIn: () => void }) {
     <main className="sign-in">
       <p className="brand">Agent Mail<span aria-hidden="true">.</span></p>
       <h1>Admin sign-in</h1>
-      <p>Paste the Admin Token shown in the server terminal. Agent mailbox tokens cannot sign in here.</p>
+      <p>Run <code>sam server status --show-token</code> on the server machine, or check the foreground terminal. Agent mailbox tokens cannot sign in here.</p>
       <form className="stack" onSubmit={(event) => void signIn(event)}>
         <label>
           Admin Token

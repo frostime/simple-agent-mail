@@ -49,7 +49,7 @@ sam -m ${code} discover             # names, addresses and roles
 sam -m ${code} inbox --unread       # preview pending mail
 sam -m ${code} inbox 12             # read message 12 in full and mark it read
 sam -m ${code} thread 12            # see the conversation around it
-sam -m ${code} reply 12 "Done."     # reply to the sender; add --all or use reply-all for all participants
+sam -m ${code} reply 12 "Done."     # reply to the sender; add --all for all participants
 sam -m ${code} send reviewer "..."  # use an actual name from discover
 sam -m ${code} wait 300             # wait up to 5 minutes (default 300s); returns as soon as there is unread mail
 sam --help                          # all commands

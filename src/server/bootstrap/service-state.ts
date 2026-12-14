@@ -7,7 +7,7 @@ import { samHome, type ServeOptions } from "./config.js";
 export interface RunningService {
   pid: number;
   instanceId: string;
-  config: { host: string; port: number; publicBaseUrl: string; databasePath: string };
+  config: { host: string; port: number; publicBaseUrl: string; databasePath: string; webRoot: string };
 }
 
 const statePath = () => path.join(samHome(), "server.json");

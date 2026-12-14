@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 // (npx / global install) find their own migrations and GUI regardless of cwd.
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
-/** Optional overrides, typically from `sam serve` / `sam start` flags. */
+/** Explicit options for a SAM server process. */
 export interface ServeOptions {
   host?: string;
   port?: number;
@@ -21,6 +21,22 @@ export function samHome(): string {
   if (!override) return path.join(os.homedir(), ".sam");
   if (!path.isAbsolute(override)) throw new Error("SAM_HOME must be an absolute path.");
   return override;
+}
+
+// Preserve only explicit settings so derived values (especially the invitation URL)
+// can follow future host/port changes. Resolve paths before detaching from this cwd.
+export function resolveStart(saved: ServeOptions, overrides: ServeOptions) {
+  const { adminToken, ...options } = { ...saved, ...overrides };
+  const config = loadConfig(options);
+  if (options.database !== undefined) options.database = config.databasePath;
+  if (options.webRoot !== undefined) options.webRoot = config.webRoot;
+  return { options, config, adminToken };
+}
+
+export function dashboardUrl({ host, port }: { host: string; port: number }) {
+  if (host === "0.0.0.0") host = "127.0.0.1";
+  if (host === "::") host = "::1";
+  return new URL(`http://${host.includes(":") ? `[${host}]` : host}:${port}`).origin;
 }
 
 export function loadConfig(options: ServeOptions = {}, cwd = process.cwd()) {
