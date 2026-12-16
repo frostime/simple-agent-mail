@@ -94,6 +94,13 @@ describe("mailbox identity and workflow", () => {
     expect(instructions.body).toContain(`${baseUrl}/join/project`);
     expect(instructions.body).toContain("Daily work");
     expect(instructions.body).toContain("Do not supply a from field");
+    expect(instructions.body).not.toContain(coder.token);
+    const privateInstructions = await get(`${root}/instructions`, coder.token);
+    expect(privateInstructions.statusCode).toBe(200);
+    expect(privateInstructions.body).toContain(`work as "coder"`);
+    expect(privateInstructions.body).toContain(`sam join ${baseUrl}/m/project/${coder.token}`);
+    expect(privateInstructions.body).toContain(`sam -m ${coder.token} me`);
+    expect((await get(`${root}/instructions`, "wrong-token")).statusCode).toBe(401);
   });
 
   it("infers sender identity and blocks impersonation and management bypasses", async () => {
@@ -226,6 +233,8 @@ describe("mailbox identity and workflow", () => {
     expect(invitation.url).toBe(baseUrl + "/m/project/" + coder.token);
     expect(invitation.prompt).toContain("sam join " + invitation.url);
     expect(invitation.prompt).not.toContain("/join/project");
+    expect(invitation.prompt).toContain("user's authorization");
+    expect(invitation.prompt).not.toContain("## When to wait");
     expect((await get(adminRoot + "/mailboxes/user/invite", adminToken)).statusCode).toBe(400);
     expect((await get(root + "/instructions")).body).not.toContain(coder.token);
     const mail = await sendAsUser({ to: [coder.id], body: "Keep this" });

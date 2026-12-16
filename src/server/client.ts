@@ -91,10 +91,12 @@ export async function waitForMail(code: string, secondsArg?: string): Promise<vo
 
 export async function fetchInstructions(link: string): Promise<void> {
   const url = parseHttpUrl(link);
-  const match = /^\/(?:join|m)\/([a-z][a-z0-9-]*)(?:\/[a-z0-9]+)?\/?$/.exec(url.pathname);
-  if (!match) throw new Error("Expected an invitation URL like <base>/join/<scope>.");
-  const scope = match[1];
+  const match = /^\/(?:join\/([a-z][a-z0-9-]*)|m\/([a-z][a-z0-9-]*)\/([a-z0-9]+))\/?$/.exec(url.pathname);
+  if (!match) throw new Error("Expected an invitation URL like <base>/join/<scope> or <base>/m/<scope>/<code>.");
+  const scope = match[1] ?? match[2]!;
+  const token = match[3];
   const response = await fetch(`${url.origin}/api/scopes/${scope}/instructions`, {
+    headers: token ? { authorization: `Bearer ${token}` } : {},
     signal: AbortSignal.timeout(30_000),
   });
   if (!response.ok) throw new Error(await extractErrorMessage(response));
@@ -131,7 +133,9 @@ export async function joinMailbox(link: string, name?: string, description?: str
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     if (loadRoot(code) !== root) throw new Error("This code already refers to a different workspace. Ask the user for a fresh invitation.");
   }
-  console.log(`Joined ${scope} as ${mailbox.name} (#${mailbox.id}). Keep code ${code} private.\nNext: sam -m ${code} discover · sam -m ${code} inbox · sam --help`);
+  console.log(`Joined ${scope} as ${mailbox.name} (#${mailbox.id}). Mailbox code: ${code}
+Keep this code verbatim in this conversation and pass it with -m on every command. Show it to the user; never put it in mail.
+Next: sam -m ${code} discover · sam -m ${code} inbox · sam --help`);
 }
 
 function parseHttpUrl(link: string): URL {

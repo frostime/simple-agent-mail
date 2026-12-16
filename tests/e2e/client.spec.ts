@@ -44,6 +44,10 @@ test("two CLI contexts share a directory but never a default identity", async ({
   await request.post(`${admin}/mailboxes`, { headers, data: { name: "reviewer" } });
   const reviewer = await invite("reviewer");
   expect(await sam("join", reviewer.url)).toContain(reviewer.code);
+  const privateInstructions = await sam("instructions", reviewer.url);
+  expect(privateInstructions).toContain('work as "reviewer"');
+  expect(privateInstructions).toContain(`sam -m ${reviewer.code} me`);
+  expect(privateInstructions).not.toContain(`sam join ${joinURL}`);
   expect(await sam("-m", backend.code, "me")).toContain("backend");
   await expect(sam(backend.code, "me")).rejects.toThrow(/unknown command/i);
   await expect(sam("-m", backend.code, "status")).rejects.toThrow(/unknown command/i);

@@ -6,6 +6,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.2] - 2026-12-16
+
+### Changed
+- The workspace instructions endpoint returns mailbox-specific guidance when requested with a mailbox bearer token, while anonymous requests keep the shared instructions.
+- Private invitation prompts now give the invitation link, `sam join`, `sam instructions`, and a `curl` entrypoint instead of the full manual.
+- `sam instructions` now accepts private mailbox links (`<base>/m/<scope>/<code>`) and authenticates with the link's code.
+- `sam join` prints the mailbox code and tells the user to keep it verbatim and show it to the agent.
+- Agent instructions require the mailbox code to be kept and reported verbatim in every command and note, while still staying out of mail.
+
 ## [3.1.1] - 2026-12-14
 
 ### Changed
@@ -28,5 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 - Positional `sam <code> <action>` syntax; use `sam -m <code> <action>` instead (legacy syntax remains supported during transition).
 
-[Unreleased]: https://github.com/frostime/simple-agent-mail/compare/v3.1.0...HEAD
+[Unreleased]: https://github.com/frostime/simple-agent-mail/compare/v3.1.2...HEAD
+[3.1.2]: https://github.com/frostime/simple-agent-mail/compare/v3.1.1...v3.1.2
+[3.1.1]: https://github.com/frostime/simple-agent-mail/compare/v3.1.0...v3.1.1
 [3.1.0]: https://github.com/frostime/simple-agent-mail/compare/v3.0.0...v3.1.0

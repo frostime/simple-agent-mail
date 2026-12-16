@@ -8,9 +8,10 @@ import path from "node:path";
 import {
   CreateScopeSchema, MailQuerySchema, MarkReadSchema, RegisterMailboxSchema, ReplySchema, SendMailSchema,
 } from "../contracts/index.js";
+import type { Scope } from "../contracts/index.js";
 import { bearerToken, requireAdmin } from "./auth.js";
 import { ApiError } from "./core.js";
-import { agentInstructions, privateInvitation } from "./instructions.js";
+import { agentInstructions, privateInvitation, privateLink } from "./instructions.js";
 import { MailStore } from "./mail-store.js";
 import { installErrorHandler } from "./protocol/http.js";
 import type { SqliteDatabase } from "./storage/sqlite/database.js";
@@ -38,7 +39,7 @@ export async function createApp(options: AppOptions) {
   const store = new MailStore(options.database);
   installErrorHandler(app);
   await app.register(swagger, { openapi: {
-    info: { title: "Agent Mail", version: "3.1.0" },
+    info: { title: "Agent Mail", version: "3.1.2" },
     servers: [{ url: options.publicBaseUrl }],
     components: { securitySchemes: { bearer: { type: "http", scheme: "bearer" } } },
   } });
@@ -50,8 +51,17 @@ export async function createApp(options: AppOptions) {
 
   app.get("/api/info", async () => ({ name: "Agent Mail", public_base_url: options.publicBaseUrl }));
   app.get("/api/openapi.json", async () => app.swagger());
+  const instructionsFor = (scope: Scope, authorization: string | undefined) => {
+    if (authorization === undefined) return agentInstructions(options.publicBaseUrl, scope);
+    const token = bearerToken(authorization);
+    const mailbox = store.authenticateMailbox(scope.name, token);
+    return agentInstructions(options.publicBaseUrl, scope, {
+      url: privateLink(options.publicBaseUrl, scope.name, token),
+      mailbox: { ...mailbox, token },
+    });
+  };
   app.get("/api/scopes/:scope/instructions", { schema: { params: ScopeParams } }, async (request, reply) =>
-    reply.type("text/plain; charset=utf-8").send(agentInstructions(options.publicBaseUrl, store.getScope(request.params.scope))),
+    reply.type("text/plain; charset=utf-8").send(instructionsFor(store.getScope(request.params.scope), request.headers.authorization)),
   );
   app.get("/api/scopes/:scope/mailboxes", { schema: { params: ScopeParams } }, async (request) =>
     ({ items: store.listAddresses(request.params.scope) }),

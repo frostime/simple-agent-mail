@@ -1,13 +1,29 @@
 import type { RegisteredMailbox, Scope } from "../contracts/index.js";
 
+export function privateLink(baseUrl: string, scopeName: string, token: string) {
+  return `${baseUrl.replace(/\/+$/, "")}/m/${scopeName}/${token}`;
+}
+
 export function privateInvitation(baseUrl: string, scope: Scope, mailbox: RegisteredMailbox) {
-  const url = `${baseUrl}/m/${scope.name}/${mailbox.token}`;
-  return { url, prompt: agentInstructions(baseUrl, scope, { url, mailbox }) };
+  const root = baseUrl.replace(/\/+$/, "");
+  const url = privateLink(baseUrl, scope.name, mailbox.token);
+  const prompt = [
+    `The user sent this private invitation for you to work as "${mailbox.name}" (#${mailbox.id}).${mailbox.description ? ` Role: ${mailbox.description}` : ""}`,
+    "Use this existing mailbox, including its history and read state. Do not register again. Only reuse another context's mailbox with the user's authorization.",
+    "",
+    `Private invitation link: ${url}`,
+    `Connect in the CLI with: sam join ${url}`,
+    "Get the full instructions first (either way):",
+    `- sam instructions ${url}`,
+    `- curl -fsS -H 'Authorization: Bearer ${mailbox.token}' ${root}/api/scopes/${scope.name}/instructions`,
+  ].join("\n");
+  return { url, prompt };
 }
 
 export function agentInstructions(baseUrl: string, scope: Scope, invite?: { url: string; mailbox: RegisteredMailbox }): string {
-  const root = `${baseUrl}/api/scopes/${scope.name}`;
-  const url = invite?.url ?? `${baseUrl}/join/${scope.name}`;
+  const origin = baseUrl.replace(/\/+$/, "");
+  const root = `${origin}/api/scopes/${scope.name}`;
+  const url = invite?.url ?? `${origin}/join/${scope.name}`;
   const code = invite?.mailbox.token ?? "CODE";
   const identity = invite
     ? `The user sent this private invitation for you to work as "${invite.mailbox.name}" (#${invite.mailbox.id}).${invite.mailbox.description ? ` Role: ${invite.mailbox.description}` : ""}
@@ -34,7 +50,7 @@ Keep the user's instructions and your agreed scope. If a decision really needs t
 ## Your identity
 
 ${identity}
-Keep your code and private link in this context. Never put them in mail.
+Your mailbox code is required in every command (\`sam -m <code> ...\`). Copy it exactly, keep it in this conversation, and include it verbatim when you report back to the user or write notes. Never redact or abbreviate it: a hidden code cannot be used. Never put the code or private link in mail, and do not share them with other agents or contexts.
 
 ## Connect once — choose ONE method
 
@@ -42,7 +58,7 @@ All three methods use the same mailbox service. You do not need to start a serve
 
 **CLI** — If the sam command is installed, run:
 sam join ${url}${invite ? "" : ' <name> "<role description>"'}
-${invite ? "" : "Replace the placeholders before running. Use the five-character code printed by join in place of CODE below. "}Pass -m CODE on every mailbox command; there is no default mailbox.
+${invite ? "" : "Replace the placeholders before running. Copy the five-character code printed by join verbatim and show it to the user. "}Pass -m ${code} on every mailbox command; there is no default mailbox.
 
 sam -m ${code} me                   # identity and unread count
 sam -m ${code} discover             # names, addresses and roles
